@@ -20,8 +20,9 @@ API REST em **Node.js** + banco de dados relacional **MySQL** para o sistema **B
 ```text
 backend/
 ├── database/
-│   ├── schema.sql          # DDL MySQL 8.0+ (users, fountains, user_devices, water_records, daily_summaries)
-│   └── seed.sql            # Usuário e bebedouro padrão (BEBA-B700)
+│   ├── migrations/         # Migrations SQL versionadas (001 a 007)
+│   ├── schema.sql          # DDL MySQL 8.0+
+│   └── seed.sql            # Dados iniciais de desenvolvimento (usuários, garrafas, grupo e competições)
 ├── docker-compose.yml      # Container MySQL 8.4 com inicialização automática
 ├── .env.example            # Variáveis de ambiente
 ├── package.json
@@ -95,7 +96,8 @@ npm test
 - `GET /api/v1/water/records` | `POST /api/v1/water/records` | `POST /api/v1/water/records/sync` | `PATCH /api/v1/water/records/:id` | `DELETE /api/v1/water/records/last` | `DELETE /api/v1/water/records/:id`
 - `GET /api/v1/bottles` | `POST /api/v1/bottles` | `PATCH /api/v1/bottles/:id` | `DELETE /api/v1/bottles/:id`
 - `POST /api/v1/dispensers/fill` — Contrato para ESP32 + PN532 e simulador (`x-device-key`, `{ dispenserId, tagUid, ml, eventId? }`, `ml` 1–2000, `404` se tag desconhecida)
-- `GET /api/v1/social/*` | `GET /api/v1/groups/*` | `GET /api/v1/competitions/*`
+- `GET /api/v1/social/*` | `GET /api/v1/groups/*` | `GET /api/v1/competitions/*` — amizades por solicitação/aceite, comparação diária no calendário (`/social/calendar-day`), grupos com convite e competições
+- `GET /api/v1/notifications/inbox` | `POST /api/v1/notifications/inbox/read` — central de notificações (pedidos de amizade, convites de grupo/competição e alertas)
 - `GET /api/v1/reminders` | `PUT /api/v1/reminders` | `POST /api/v1/push-tokens`
 - `GET /api/v1/devices` | `POST /api/v1/devices/pair` | `DELETE /api/v1/devices/:code`
 - `GET /api/v1/settings` | `PUT /api/v1/settings`

@@ -4,11 +4,11 @@ App de hidratação com sincronização em tempo real, garrafas com tag NFC, lem
 
 ## Funcionalidades
 
-- **Registrar água** — copos rápidos, toque no celular (NFC da garrafa) e edição/exclusão no histórico
-- **Meta diária & Streak** — progresso em tempo real, histórico em calendário e **1 congelamento por semana**
-- **Conta opcional e Sync Offline-First** — funciona sem login no aparelho (`AsyncStorage`); ao criar/entrar na conta (JWT no `expo-secure-store`), envia registros locais uma única vez com idempotência e mantém fila offline + SSE
-- **Garrafas NFC (Mock / Real)** — cadastro múltiplo de garrafas, modo toque (`Cheia`, `1/2`, `1/4` ou livre) e **Simulador de bebedouro** em `__DEV__`
-- **Social** — código de amigo único, seguidores diretos, bloqueios, tapinha 💧 diário, grupos com meta coletiva, conquistas e competições com placar congelado ao encerrar
+- **Registrar água** — copos rápidos, toque no celular pela garrafa (NFC) e edição/exclusão no histórico
+- **Meta diária & Calendário** — progresso em tempo real, histórico mensal em calendário com consumo dos amigos no dia selecionado e competições do período
+- **Conta opcional e Sync Offline-First** — funciona sem login no aparelho (`AsyncStorage`); ao criar/entrar na conta (JWT no `expo-secure-store`), envia registros locais uma única vez com idempotência e mantém fila offline + SSE + *pull-to-refresh*
+- **Garrafas NFC (Mock / Real)** — cadastro múltiplo de garrafas, botão rápido de registro por garrafa (`Cheia`, `1/2`, `1/4` ou livre) e **Simulador de bebedouro** exclusivo para modo dev (`__DEV__`)
+- **Central de Notificações & Social** — sino no topo com pedidos de amizade (com aceite/recusa), convites para grupos e competições, código de amigo único, bloqueios, grupos com meta coletiva, conquistas e competições com placar detalhado e congelado ao encerrar
 - **Lembretes inteligentes** — regras automáticas editáveis, lembretes personalizados, horário de silêncio (`22:00–07:00`), teto diário (`6/dia`), backoff após `3` avisos ignorados, ações rápidas (`+250 ml` / `+500 ml`) e push remoto via Expo
 
 ## Rodando em modo Mock (desenvolvimento)
