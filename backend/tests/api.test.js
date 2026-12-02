@@ -15,11 +15,13 @@ function createInMemoryDb() {
   let userSeq = 1;
   let recordSeq = 1;
   let deviceLinkSeq = 1;
+  let bottleSeq = 1;
 
   const state = {
     users: [],
     passwordResets: [],
     blocks: [],
+    bottles: [],
     fountains: [
       {
         id: 1,
@@ -182,7 +184,69 @@ function createInMemoryDb() {
       return { affectedRows: before - state.blocks.length };
     }
 
+    // BOTTLES
+    if (normalized.startsWith('SELECT * FROM bottles WHERE user_id = ? AND active = 1')) {
+      return state.bottles.filter((b) => b.user_id === Number(params[0]) && b.active === 1);
+    }
+    if (normalized.startsWith('SELECT id, user_id, active FROM bottles WHERE tag_uid = ?')) {
+      return state.bottles.filter((b) => b.tag_uid === params[0]);
+    }
+    if (normalized.startsWith('SELECT id, user_id FROM bottles WHERE tag_uid = ?')) {
+      return state.bottles.filter((b) => b.tag_uid === params[0]);
+    }
+    if (normalized.startsWith('INSERT INTO bottles (user_id, tag_uid, name, capacity_ml, active)')) {
+      const id = bottleSeq++;
+      const row = {
+        id,
+        user_id: Number(params[0]),
+        tag_uid: params[1],
+        name: params[2],
+        capacity_ml: Number(params[3] ?? 500),
+        active: 1,
+        created_at: new Date(),
+      };
+      state.bottles.push(row);
+      return { insertId: id };
+    }
+    if (normalized.startsWith('SELECT * FROM bottles WHERE id = ? AND user_id = ?')) {
+      return state.bottles.filter((b) => b.id === Number(params[0]) && b.user_id === Number(params[1]));
+    }
+    if (normalized.startsWith('SELECT * FROM bottles WHERE id = ?')) {
+      return state.bottles.filter((b) => b.id === Number(params[0]));
+    }
+    if (normalized.startsWith('SELECT id, user_id, name, tag_uid FROM bottles WHERE tag_uid = ? AND active = 1')) {
+      return state.bottles.filter((b) => b.tag_uid === params[0] && b.active === 1);
+    }
+    if (normalized.startsWith('SELECT * FROM bottles WHERE tag_uid = ? AND active = 1')) {
+      return state.bottles.filter((b) => b.tag_uid === params[0] && b.active === 1);
+    }
+    if (normalized.startsWith('SELECT name FROM bottles WHERE id = ?')) {
+      return state.bottles.filter((b) => b.id === Number(params[0])).map((b) => ({ name: b.name }));
+    }
+    if (normalized.startsWith('UPDATE bottles SET name = ?, capacity_ml = ?, active = ? WHERE id = ? AND user_id = ?')) {
+      const b = state.bottles.find((item) => item.id === Number(params[3]) && item.user_id === Number(params[4]));
+      if (b) {
+        b.name = params[0];
+        b.capacity_ml = Number(params[1]);
+        b.active = Number(params[2]);
+      }
+      return { affectedRows: b ? 1 : 0 };
+    }
+    if (normalized.startsWith('UPDATE bottles SET active = 1 WHERE id = ?')) {
+      const b = state.bottles.find((item) => item.id === Number(params[0]));
+      if (b) b.active = 1;
+      return { affectedRows: b ? 1 : 0 };
+    }
+    if (normalized.startsWith('DELETE FROM bottles WHERE id = ? AND user_id = ?')) {
+      const before = state.bottles.length;
+      state.bottles = state.bottles.filter((b) => !(b.id === Number(params[0]) && b.user_id === Number(params[1])));
+      return { affectedRows: before - state.bottles.length };
+    }
+
     // FOUNTAINS & DEVICES
+    if (normalized.startsWith('SELECT id FROM fountains WHERE api_key_hash = ?')) {
+      return state.fountains.filter((f) => f.api_key_hash === params[0] && f.is_active === 1);
+    }
     if (normalized.startsWith('SELECT id, code, name, location, api_key_hash, is_active FROM fountains WHERE code = ?')) {
       return state.fountains.filter((f) => f.code === params[0]);
     }
@@ -249,6 +313,7 @@ function createInMemoryDb() {
         .map((r) => ({
           ...r,
           fountain_code: state.fountains.find((f) => f.id === r.fountain_id)?.code ?? null,
+          bottle_name: state.bottles.find((b) => b.id === r.bottle_id)?.name ?? null,
         }));
     }
     if (normalized.startsWith('INSERT INTO water_records')) {
@@ -258,17 +323,19 @@ function createInMemoryDb() {
         external_id: params[0],
         user_id: Number(params[1]),
         fountain_id: params[2] ? Number(params[2]) : null,
-        amount_ml: Number(params[3]),
-        source: params[4],
-        nfc_tag_uid: params[5],
-        idempotency_key: params[6],
-        consumed_date: params[7],
-        recorded_at: params[8],
+        bottle_id: params[3] ? Number(params[3]) : null,
+        dispenser_id: params[4] ?? null,
+        amount_ml: Number(params[5]),
+        source: params[6],
+        nfc_tag_uid: params[7],
+        idempotency_key: params[8],
+        consumed_date: params[9],
+        recorded_at: params[10],
       };
       state.waterRecords.push(row);
       return { insertId: id };
     }
-    if (normalized.startsWith('SELECT wr.*, f.code AS fountain_code FROM water_records wr')) {
+    if (normalized.startsWith('SELECT wr.*, f.code AS fountain_code') && !normalized.includes('WHERE wr.user_id = ? AND wr.external_id = ?')) {
       let rows = state.waterRecords.filter((r) => r.user_id === Number(params[0]));
       if (normalized.includes('AND wr.consumed_date = ?')) {
         rows = rows.filter((r) => r.consumed_date === params[1]);
@@ -281,6 +348,7 @@ function createInMemoryDb() {
         .map((r) => ({
           ...r,
           fountain_code: state.fountains.find((f) => f.id === r.fountain_id)?.code ?? null,
+          bottle_name: state.bottles.find((b) => b.id === r.bottle_id)?.name ?? null,
         }));
     }
     if (normalized.startsWith('SELECT external_id FROM water_records WHERE user_id = ? AND consumed_date = ?')) {
@@ -696,6 +764,92 @@ test('Auth avançado: edição de perfil/privacidade, troca e reset de senha, sy
     });
     assert.equal(delOk.status, 200);
     assert.equal(srv.db.state.users.length, 0);
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('Garrafas NFC + /api/v1/dispensers/fill + compatibilidade PATCH /me/nfc', async () => {
+  const srv = await startTestServer();
+  try {
+    const reg = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Lucas',
+        email: 'lucas@bebamais.app',
+        password: 'password123',
+      }),
+    });
+    const { token } = await reg.json();
+
+    // PATCH /me/nfc cria garrafa automaticamente para compatibilidade
+    const legacyNfc = await fetch(`${srv.baseUrl}/api/v1/auth/me/nfc`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ nfcTagUid: 'NFC-LEGACY-1' }),
+    });
+    assert.equal(legacyNfc.status, 200);
+
+    // Criar garrafa explícita
+    const createBottle = await fetch(`${srv.baseUrl}/api/v1/bottles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ tagUid: 'NFC-GARRAFA-01', name: 'Térmica Azul', capacityMl: 750 }),
+    });
+    assert.equal(createBottle.status, 201);
+    const { bottle } = await createBottle.json();
+    assert.equal(bottle.name, 'Térmica Azul');
+
+    const listBottles = await fetch(`${srv.baseUrl}/api/v1/bottles`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal((await listBottles.json()).bottles.length, 2);
+
+    // Tag desconhecida -> 404
+    const unknownRes = await fetch(`${srv.baseUrl}/api/v1/dispensers/fill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-device-key': 'dev-fountain-secret-b700' },
+      body: JSON.stringify({ dispenserId: 'BEBA-B700', tagUid: 'NAO-EXISTE', ml: 300 }),
+    });
+    assert.equal(unknownRes.status, 404);
+
+    // ml fora de 1..2000 -> 400
+    const badMl = await fetch(`${srv.baseUrl}/api/v1/dispensers/fill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-device-key': 'dev-fountain-secret-b700' },
+      body: JSON.stringify({ dispenserId: 'BEBA-B700', tagUid: 'NFC-GARRAFA-01', ml: 2500 }),
+    });
+    assert.equal(badMl.status, 400);
+
+    // Dispenser fill válido + idempotência por eventId
+    const fill1 = await fetch(`${srv.baseUrl}/api/v1/dispensers/fill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-device-key': 'dev-fountain-secret-b700' },
+      body: JSON.stringify({
+        dispenserId: 'BEBA-B700',
+        tagUid: 'NFC-GARRAFA-01',
+        ml: 480,
+        eventId: 'evt-fill-01',
+      }),
+    });
+    assert.equal(fill1.status, 201);
+    const fill1Body = await fill1.json();
+    assert.equal(fill1Body.record.source, 'dispenser');
+    assert.equal(fill1Body.record.bottleName, 'Térmica Azul');
+
+    const fill2 = await fetch(`${srv.baseUrl}/api/v1/dispensers/fill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-device-key': 'dev-fountain-secret-b700' },
+      body: JSON.stringify({
+        dispenserId: 'BEBA-B700',
+        tagUid: 'NFC-GARRAFA-01',
+        ml: 480,
+        eventId: 'evt-fill-01',
+      }),
+    });
+    assert.equal(fill2.status, 200);
+    assert.equal((await fill2.json()).deduplicated, true);
   } finally {
     await srv.stop();
   }

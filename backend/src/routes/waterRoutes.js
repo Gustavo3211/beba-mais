@@ -11,6 +11,7 @@ const manualRecordSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data deve estar no formato YYYY-MM-DD.').optional(),
   idempotencyKey: z.string().trim().min(3).max(100).optional(),
   source: z.enum(['manual', 'phone_tap']).optional(),
+  bottleId: z.number().int().positive().nullable().optional(),
 });
 
 const syncRecordsSchema = z.object({
@@ -22,6 +23,7 @@ const syncRecordsSchema = z.object({
         recordedAt: z.string().datetime({ offset: true }).optional(),
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         source: z.enum(['manual', 'phone_tap']).optional(),
+        bottleId: z.number().int().positive().nullable().optional(),
       })
     )
     .max(500),
@@ -64,6 +66,7 @@ export function createWaterRoutes(waterService, requireUserAuth) {
       userId: req.user.id,
       amountMl: req.body.amountMl,
       source: req.body.source ?? 'manual',
+      bottleId: req.body.bottleId ?? null,
       recordedAt: req.body.recordedAt ?? null,
       dateOverride: req.body.date ?? null,
       idempotencyKey: req.body.idempotencyKey ?? null,

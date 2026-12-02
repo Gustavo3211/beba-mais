@@ -74,6 +74,25 @@ CREATE TABLE IF NOT EXISTS user_devices (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
+-- 3b. Garrafas com tag NFC (bottles)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS bottles (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id BIGINT UNSIGNED NOT NULL,
+  tag_uid VARCHAR(64) NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  capacity_ml INT UNSIGNED NOT NULL DEFAULT 500,
+  active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_bottles_tag_uid (tag_uid),
+  KEY idx_bottles_user_active (user_id, active),
+  CONSTRAINT fk_bottles_user
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT chk_bottles_capacity CHECK (capacity_ml BETWEEN 50 AND 5000)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
 -- 4. Registros de ingestão de água (alto volume de pacotes IoT - RNF03)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS water_records (
@@ -81,8 +100,10 @@ CREATE TABLE IF NOT EXISTS water_records (
   external_id VARCHAR(64) NOT NULL COMMENT 'Identificador compatível com o cliente móvel',
   user_id BIGINT UNSIGNED NOT NULL,
   fountain_id BIGINT UNSIGNED NULL COMMENT 'NULL quando o registro é manual no app',
+  bottle_id BIGINT UNSIGNED NULL COMMENT 'Garrafa vinculada via tag NFC',
+  dispenser_id VARCHAR(64) NULL COMMENT 'Identificador do bebedouro que dispensou a água',
   amount_ml INT UNSIGNED NOT NULL COMMENT 'Volume dispensado/consumido em mililitros (RF01)',
-  source ENUM('iot', 'manual') NOT NULL DEFAULT 'iot',
+  source ENUM('iot', 'manual', 'dispenser', 'phone_tap') NOT NULL DEFAULT 'iot',
   nfc_tag_uid VARCHAR(64) NULL COMMENT 'Tag NFC lida no momento da dispensação',
   idempotency_key VARCHAR(100) NULL COMMENT 'Evita duplicidade em retentativas de rede do ESP32',
   consumed_date DATE NOT NULL COMMENT 'Data local YYYY-MM-DD para consolidação diária/calendário',
@@ -97,6 +118,8 @@ CREATE TABLE IF NOT EXISTS water_records (
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
   CONSTRAINT fk_water_records_fountain
     FOREIGN KEY (fountain_id) REFERENCES fountains (id) ON DELETE SET NULL,
+  CONSTRAINT fk_water_records_bottle
+    FOREIGN KEY (bottle_id) REFERENCES bottles (id) ON DELETE SET NULL,
   CONSTRAINT chk_water_records_amount CHECK (amount_ml BETWEEN 1 AND 5000)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

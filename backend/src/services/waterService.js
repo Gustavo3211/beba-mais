@@ -19,6 +19,9 @@ function mapWaterRecord(row) {
     timestamp: toIsoTimestamp(row.recorded_at),
     source: row.source,
     fountainCode: row.fountain_code ?? null,
+    bottleId: row.bottle_id ? Number(row.bottle_id) : null,
+    bottleName: row.bottle_name ?? null,
+    dispenserId: row.dispenser_id ?? null,
   };
 }
 
@@ -63,13 +66,26 @@ export function createWaterService(db, streamManager) {
 
   async function insertIntakeTx(
     tx,
-    { userId = null, nfcTagUid = null, fountain = null, amountMl, source = 'iot', timestamp, dateOverride = null, idempotencyKey = null }
+    {
+      userId = null,
+      nfcTagUid = null,
+      fountain = null,
+      bottleId = null,
+      bottleName = null,
+      dispenserId = null,
+      amountMl,
+      source = 'iot',
+      timestamp,
+      dateOverride = null,
+      idempotencyKey = null,
+    }
   ) {
     if (idempotencyKey) {
       const existingRows = await tx.query(
-        `SELECT wr.*, f.code AS fountain_code
+        `SELECT wr.*, f.code AS fountain_code, b.name AS bottle_name
          FROM water_records wr
          LEFT JOIN fountains f ON f.id = wr.fountain_id
+         LEFT JOIN bottles b ON b.id = wr.bottle_id
          WHERE wr.idempotency_key = ? LIMIT 1`,
         [idempotencyKey]
       );
@@ -85,14 +101,22 @@ export function createWaterService(db, streamManager) {
     const externalId = idempotencyKey && /^r-[a-z0-9-]+$/i.test(idempotencyKey) ? idempotencyKey.slice(0, 64) : createExternalRecordId(timestamp);
     const amount = Math.round(amountMl);
 
+    let resolvedBottleName = bottleName;
+    if (bottleId && !resolvedBottleName) {
+      const bottleRows = await tx.query('SELECT name FROM bottles WHERE id = ? LIMIT 1', [bottleId]);
+      if (bottleRows.length > 0) resolvedBottleName = bottleRows[0].name;
+    }
+
     await tx.query(
       `INSERT INTO water_records
-         (external_id, user_id, fountain_id, amount_ml, source, nfc_tag_uid, idempotency_key, consumed_date, recorded_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (external_id, user_id, fountain_id, bottle_id, dispenser_id, amount_ml, source, nfc_tag_uid, idempotency_key, consumed_date, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         externalId,
         user.id,
         fountain ? fountain.id : null,
+        bottleId,
+        dispenserId,
         amount,
         source,
         nfcTagUid ? nfcTagUid.trim() : null,
@@ -121,6 +145,9 @@ export function createWaterService(db, streamManager) {
         timestamp: timestamp.toISOString(),
         source,
         fountainCode: fountain ? fountain.code : null,
+        bottleId: bottleId ?? null,
+        bottleName: resolvedBottleName ?? null,
+        dispenserId: dispenserId ?? null,
       },
     };
   }
@@ -133,6 +160,9 @@ export function createWaterService(db, streamManager) {
     userId = null,
     nfcTagUid = null,
     fountain = null,
+    bottleId = null,
+    bottleName = null,
+    dispenserId = null,
     amountMl,
     source = 'iot',
     recordedAt = null,
@@ -149,6 +179,9 @@ export function createWaterService(db, streamManager) {
         userId,
         nfcTagUid,
         fountain,
+        bottleId,
+        bottleName,
+        dispenserId,
         amountMl,
         source,
         timestamp,
@@ -177,6 +210,32 @@ export function createWaterService(db, streamManager) {
       record: result.record,
       progress: summary,
     };
+  }
+
+  /**
+   * Fluxo de bebedouro por garrafa NFC (/api/v1/dispensers/fill).
+   */
+  async function recordDispenserFill({ dispenserId, tagUid, ml, eventId = null }) {
+    const normalizedTag = tagUid.trim().toUpperCase();
+    const bottles = await db.query(
+      'SELECT id, user_id, name, tag_uid FROM bottles WHERE tag_uid = ? AND active = 1 LIMIT 1',
+      [normalizedTag]
+    );
+    if (bottles.length === 0) {
+      throw new NotFoundError(`Tag NFC "${normalizedTag}" não está vinculada a nenhuma garrafa ativa.`);
+    }
+    const bottle = bottles[0];
+
+    return recordWaterIntake({
+      userId: Number(bottle.user_id),
+      nfcTagUid: normalizedTag,
+      bottleId: Number(bottle.id),
+      bottleName: bottle.name,
+      dispenserId: dispenserId.trim(),
+      amountMl: ml,
+      source: 'dispenser',
+      idempotencyKey: eventId ?? null,
+    });
   }
 
   /**
@@ -261,9 +320,10 @@ export function createWaterService(db, streamManager) {
     const [totalsMap, todayRows, deviceRows] = await Promise.all([
       loadDayTotalsMap(db, userId),
       db.query(
-        `SELECT wr.*, f.code AS fountain_code
+        `SELECT wr.*, f.code AS fountain_code, b.name AS bottle_name
          FROM water_records wr
          LEFT JOIN fountains f ON f.id = wr.fountain_id
+         LEFT JOIN bottles b ON b.id = wr.bottle_id
          WHERE wr.user_id = ? AND wr.consumed_date = ?
          ORDER BY wr.recorded_at DESC`,
         [userId, todayKey]
@@ -313,9 +373,10 @@ export function createWaterService(db, streamManager) {
     const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
     if (date) {
       const rows = await db.query(
-        `SELECT wr.*, f.code AS fountain_code
+        `SELECT wr.*, f.code AS fountain_code, b.name AS bottle_name
          FROM water_records wr
          LEFT JOIN fountains f ON f.id = wr.fountain_id
+         LEFT JOIN bottles b ON b.id = wr.bottle_id
          WHERE wr.user_id = ? AND wr.consumed_date = ?
          ORDER BY wr.recorded_at DESC
          LIMIT ?`,
@@ -326,9 +387,10 @@ export function createWaterService(db, streamManager) {
 
     if (from && to) {
       const rows = await db.query(
-        `SELECT wr.*, f.code AS fountain_code
+        `SELECT wr.*, f.code AS fountain_code, b.name AS bottle_name
          FROM water_records wr
          LEFT JOIN fountains f ON f.id = wr.fountain_id
+         LEFT JOIN bottles b ON b.id = wr.bottle_id
          WHERE wr.user_id = ? AND wr.consumed_date BETWEEN ? AND ?
          ORDER BY wr.recorded_at DESC
          LIMIT ?`,
@@ -338,9 +400,10 @@ export function createWaterService(db, streamManager) {
     }
 
     const rows = await db.query(
-      `SELECT wr.*, f.code AS fountain_code
+      `SELECT wr.*, f.code AS fountain_code, b.name AS bottle_name
        FROM water_records wr
        LEFT JOIN fountains f ON f.id = wr.fountain_id
+       LEFT JOIN bottles b ON b.id = wr.bottle_id
        WHERE wr.user_id = ?
        ORDER BY wr.recorded_at DESC
        LIMIT ?`,
@@ -366,6 +429,7 @@ export function createWaterService(db, streamManager) {
           userId: user.id,
           amountMl: item.amountMl,
           source: item.source ?? 'manual',
+          bottleId: item.bottleId ?? null,
           timestamp,
           dateOverride: item.date ?? null,
           idempotencyKey: item.idempotencyKey,
@@ -397,9 +461,10 @@ export function createWaterService(db, streamManager) {
     const nextAmount = Math.round(amountMl);
     const updated = await db.withTransaction(async (tx) => {
       const rows = await tx.query(
-        `SELECT wr.*, f.code AS fountain_code
+        `SELECT wr.*, f.code AS fountain_code, b.name AS bottle_name
          FROM water_records wr
          LEFT JOIN fountains f ON f.id = wr.fountain_id
+         LEFT JOIN bottles b ON b.id = wr.bottle_id
          WHERE wr.user_id = ? AND wr.external_id = ? LIMIT 1`,
         [userId, externalId]
       );
@@ -559,6 +624,7 @@ export function createWaterService(db, streamManager) {
 
   return {
     recordWaterIntake,
+    recordDispenserFill,
     recordBatchIntake,
     syncOfflineRecords,
     updateRecordByExternalId,

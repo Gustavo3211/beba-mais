@@ -238,7 +238,7 @@ export function createAuthService(db, config) {
   }
 
   async function updateNfcTag(userId, nfcTagUid) {
-    const normalizedTag = nfcTagUid ? nfcTagUid.trim() : null;
+    const normalizedTag = nfcTagUid ? nfcTagUid.trim().toUpperCase() : null;
     if (normalizedTag) {
       const tagOwner = await db.query(
         'SELECT id FROM users WHERE nfc_tag_uid = ? AND id <> ? LIMIT 1',
@@ -246,6 +246,19 @@ export function createAuthService(db, config) {
       );
       if (tagOwner.length > 0) {
         throw new ConflictError('Esta tag NFC já pertence a outro usuário.');
+      }
+
+      // Compatibilidade: garante uma garrafa correspondente na tabela bottles
+      const bottleRows = await db.query('SELECT id, user_id FROM bottles WHERE tag_uid = ? LIMIT 1', [
+        normalizedTag,
+      ]);
+      if (bottleRows.length === 0) {
+        await db.query(
+          'INSERT INTO bottles (user_id, tag_uid, name, capacity_ml, active) VALUES (?, ?, ?, 500, 1)',
+          [userId, normalizedTag, 'Minha garrafa']
+        );
+      } else if (Number(bottleRows[0].user_id) === Number(userId)) {
+        await db.query('UPDATE bottles SET active = 1 WHERE id = ?', [bottleRows[0].id]);
       }
     }
 

@@ -5,21 +5,24 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 
 import { BottomNav, Tab } from './src/components/BottomNav';
 import { BrandDrop, NfcIcon } from './src/components/Icons';
-import { NfcModal } from './src/components/NfcModal';
 import { PressableScale } from './src/components/PressableScale';
 import { SettingsModal } from './src/components/SettingsModal';
 import { OfflineBanner } from './src/components/StateViews';
 import { Toast, ToastState } from './src/components/Toast';
+import { useBottles } from './src/hooks/useBottles';
 import { numberFormat } from './src/logic';
 import { configureNotifications, syncNotifications } from './src/notifications';
 import { AuthScreen } from './src/screens/AuthScreen';
+import { BottlesModal } from './src/screens/BottlesModal';
 import { CalendarScreen } from './src/screens/CalendarScreen';
+import { DispenserSimulatorModal } from './src/screens/DispenserSimulatorModal';
 import { HomeScreen } from './src/screens/HomeScreen';
+import { PhoneTapModal } from './src/screens/PhoneTapModal';
 import { PrivacyScreen } from './src/screens/PrivacyScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { useWaterStore } from './src/store';
 import { colors } from './src/theme';
-import { Settings, WaterRecord } from './src/types';
+import { Bottle, Settings, WaterRecord } from './src/types';
 
 export default function App() {
   return (
@@ -34,7 +37,10 @@ function AppShell() {
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [nfcOpen, setNfcOpen] = useState(false);
+  const [tapModalOpen, setTapModalOpen] = useState(false);
+  const [bottlesOpen, setBottlesOpen] = useState(false);
+  const [pendingTagForBottle, setPendingTagForBottle] = useState<string | null>(null);
+  const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -62,7 +68,6 @@ function AppShell() {
     addWater,
     undoLast,
     updateSettings,
-    addDevice,
     touch,
     login,
     register,
@@ -75,6 +80,19 @@ function AppShell() {
     resetPassword,
     deleteAccount,
   } = useWaterStore({ onExternalWaterRecorded: handleExternalRecorded });
+
+  const {
+    bottles,
+    loading: bottlesLoading,
+    error: bottlesError,
+    refresh: refreshBottles,
+    createBottle,
+    updateBottle,
+    deleteBottle,
+  } = useBottles(token);
+
+  const simulatorEnabled =
+    __DEV__ || process.env.EXPO_PUBLIC_ENABLE_SIMULATOR === 'true';
 
   const configured = useRef(false);
   useEffect(() => {
@@ -152,6 +170,14 @@ function AppShell() {
     showToast(`+${numberFormat(amount)} ml`);
   };
 
+  const handlePhoneTapLog = (amountMl: number, bottle: Bottle) => {
+    addWater(amountMl, {
+      source: 'phone_tap',
+      bottleId: bottle.id,
+      bottleName: bottle.name,
+    });
+  };
+
   const handleSaveSettings = (next: Settings) => {
     updateSettings(next);
     setSettingsOpen(false);
@@ -177,11 +203,11 @@ function AppShell() {
           </PressableScale>
           <PressableScale
             style={styles.iconButton}
-            onPress={() => setNfcOpen(true)}
+            onPress={() => setTapModalOpen(true)}
             activeScale={0.92}
             overlayRadius={16}
             accessibilityRole="button"
-            accessibilityLabel="Conectar bebedouro por NFC"
+            accessibilityLabel="Registrar gole com tag NFC da garrafa"
           >
             <NfcIcon size={21} />
           </PressableScale>
@@ -209,6 +235,7 @@ function AppShell() {
               <ProfileScreen
                 state={state}
                 user={user}
+                bottleCount={bottles.length}
                 onToast={showToast}
                 onOpenAuth={openAuth}
                 onLogout={logout}
@@ -216,9 +243,13 @@ function AppShell() {
                 onChangePassword={changePassword}
                 onDeleteAccount={deleteAccount}
                 onOpenPrivacy={() => setPrivacyOpen(true)}
-                onOpenBottles={() => showToast('Garrafas disponíveis na próxima etapa.')}
+                onOpenBottles={() => {
+                  setPendingTagForBottle(null);
+                  setBottlesOpen(true);
+                }}
                 onOpenReminders={() => showToast('Lembretes disponíveis na próxima etapa.')}
                 onOpenAchievements={() => showToast('Conquistas disponíveis na próxima etapa.')}
+                onOpenSimulator={simulatorEnabled ? () => setSimulatorOpen(true) : undefined}
               />
             ) : null}
           </Animated.View>
@@ -233,12 +264,44 @@ function AppShell() {
         onClose={() => setSettingsOpen(false)}
         onSave={handleSaveSettings}
       />
-      <NfcModal
-        visible={nfcOpen}
-        devices={state.devices}
-        onClose={() => setNfcOpen(false)}
-        onConnect={addDevice}
+      <PhoneTapModal
+        visible={tapModalOpen}
+        bottles={bottles}
+        onClose={() => setTapModalOpen(false)}
+        onLogTap={handlePhoneTapLog}
+        onRegisterTag={(uid) => {
+          setPendingTagForBottle(uid ?? null);
+          setBottlesOpen(true);
+        }}
+        onToast={showToast}
       />
+      <BottlesModal
+        visible={bottlesOpen}
+        initialTagUid={pendingTagForBottle}
+        bottles={bottles}
+        loading={bottlesLoading}
+        error={bottlesError}
+        onRefresh={refreshBottles}
+        onCreate={createBottle}
+        onUpdate={updateBottle}
+        onDelete={deleteBottle}
+        onClose={() => {
+          setBottlesOpen(false);
+          setPendingTagForBottle(null);
+        }}
+        onToast={showToast}
+      />
+      {simulatorEnabled ? (
+        <DispenserSimulatorModal
+          visible={simulatorOpen}
+          bottles={bottles}
+          onClose={() => setSimulatorOpen(false)}
+          onOpenBottles={() => {
+            setPendingTagForBottle(null);
+            setBottlesOpen(true);
+          }}
+        />
+      ) : null}
       <PrivacyScreen
         visible={privacyOpen}
         token={token}

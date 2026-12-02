@@ -3,17 +3,24 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 
-import { createDeviceAuthMiddleware, createUserAuthMiddleware } from './middlewares/auth.js';
+import {
+  createDeviceAuthMiddleware,
+  createDispenserKeyMiddleware,
+  createUserAuthMiddleware,
+} from './middlewares/auth.js';
 import { errorHandler, notFoundHandler } from './middlewares/errorHandler.js';
 import { createHttpsMiddleware } from './middlewares/httpsRedirect.js';
 import { createStreamManager } from './realtime/streamManager.js';
 import { createAuthRoutes } from './routes/authRoutes.js';
+import { createBottleRoutes } from './routes/bottleRoutes.js';
 import { createDeviceRoutes } from './routes/deviceRoutes.js';
+import { createDispenserRoutes } from './routes/dispenserRoutes.js';
 import { createIotRoutes } from './routes/iotRoutes.js';
 import { createSettingsRoutes } from './routes/settingsRoutes.js';
 import { createStreamRoutes } from './routes/streamRoutes.js';
 import { createWaterRoutes } from './routes/waterRoutes.js';
 import { createAuthService } from './services/authService.js';
+import { createBottleService } from './services/bottleService.js';
 import { createDeviceService } from './services/deviceService.js';
 import { createWaterService } from './services/waterService.js';
 
@@ -57,8 +64,10 @@ export function createApp({ db, config, streamManager = createStreamManager() })
 
   const requireUserAuth = createUserAuthMiddleware(config.jwtSecret);
   const requireDeviceAuth = createDeviceAuthMiddleware(db);
+  const requireDispenserKey = createDispenserKeyMiddleware(db, config);
 
   const authService = createAuthService(db, config);
+  const bottleService = createBottleService(db);
   const waterService = createWaterService(db, streamManager);
   const deviceService = createDeviceService(db);
 
@@ -82,6 +91,8 @@ export function createApp({ db, config, streamManager = createStreamManager() })
   });
 
   app.use('/api/v1/auth', authLimiter, createAuthRoutes(authService, requireUserAuth));
+  app.use('/api/v1/bottles', standardLimiter, createBottleRoutes(bottleService, requireUserAuth));
+  app.use('/api/v1/dispensers', iotLimiter, createDispenserRoutes(waterService, requireDispenserKey));
   app.use('/api/v1/iot', iotLimiter, createIotRoutes(waterService, deviceService, requireDeviceAuth));
   app.use('/api/v1/water', standardLimiter, createWaterRoutes(waterService, requireUserAuth));
   app.use('/api/v1/devices', standardLimiter, createDeviceRoutes(deviceService, requireUserAuth));

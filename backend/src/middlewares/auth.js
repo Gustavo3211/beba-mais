@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 
-import { verifyDeviceKey } from '../utils/crypto.js';
+import { hashDeviceKey, verifyDeviceKey } from '../utils/crypto.js';
 import { ForbiddenError, UnauthorizedError } from '../utils/errors.js';
 
 /**
@@ -72,6 +72,39 @@ export function createDeviceAuthMiddleware(db) {
         location: fountain.location,
       };
       return next();
+    } catch (error) {
+      return next(error);
+    }
+  };
+}
+
+/**
+ * Autenticação do endpoint /api/v1/dispensers/fill por header x-device-key.
+ */
+export function createDispenserKeyMiddleware(db, config) {
+  const configuredHash = hashDeviceKey(config.dispenserDeviceKey);
+
+  return async function requireDispenserKey(req, _res, next) {
+    try {
+      const deviceKey = req.headers['x-device-key']?.toString().trim();
+      if (!deviceKey) {
+        return next(new UnauthorizedError('Header x-device-key é obrigatório.'));
+      }
+
+      if (verifyDeviceKey(deviceKey, configuredHash)) {
+        return next();
+      }
+
+      const keyHash = hashDeviceKey(deviceKey);
+      const rows = await db.query(
+        'SELECT id FROM fountains WHERE api_key_hash = ? AND is_active = 1 LIMIT 1',
+        [keyHash]
+      );
+      if (rows.length > 0) {
+        return next();
+      }
+
+      return next(new UnauthorizedError('Chave de dispositivo inválida.'));
     } catch (error) {
       return next(error);
     }
