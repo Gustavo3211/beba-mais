@@ -1,0 +1,113 @@
+# BEBA+ Backend (Fase 2)
+
+API REST em **Node.js** + banco de dados relacional **MySQL** para o sistema **Bebedouro Inteligente - BEBA+**, atendendo aos requisitos funcionais (`RF01`–`RF05`) e não funcionais (`RNF01`–`RNF03`) da Especificação de Requisitos de Software (ERS).
+
+## Arquitetura e Requisitos Atendidos
+
+| Requisito | Descrição | Implementação |
+| :--- | :--- | :--- |
+| **RF01** | Hardware mede volume dispensado em `ml` | `POST /api/v1/iot/dispense` valida `amountMl` (1–5000 ml) e persiste em `water_records.amount_ml` |
+| **RF02** | Bebedouro transmite volume e identificação do usuário | Autenticação do ESP32 (`X-Device-Code` + `X-Device-Key`) + identificação por `nfcTagUid` ou `userId` |
+| **RF03** | Painel principal com progresso diário vs meta | `GET /api/v1/water/dashboard` retorna consumo do dia, meta, restante, percentual e registros |
+| **RF04** | Calendário visual dos dias em que a meta foi atingida | `GET /api/v1/water/calendar?year=YYYY&month=MM` consulta `daily_summaries` |
+| **RF05** | Cálculo e exibição da *streak* atual | `computeCurrentStreak` + `computeBestYearStreak` consistentes com `src/logic.ts` do app |
+| **RNF01** | Comunicação segura via HTTPS | Suporte nativo a TLS (`SSL_CERT_PATH`/`SSL_KEY_PATH`) e `ENFORCE_HTTPS=true`, `helmet`, JWT e SHA-256 com `timingSafeEqual` para o hardware |
+| **RNF02** | Atualização entre fim da dispensação e app ≤ 5s | Transação enxuta + canal **Server-Sent Events (SSE)** em `GET /api/v1/stream` com entrega imediata (`water.recorded`) |
+| **RNF03** | Alto volume de pequenos pacotes simultâneos no BD | Pool MySQL (`mysql2`), engine `InnoDB`, índices compostos, chave de idempotência (`idempotency_key`), tabela materializada `daily_summaries` e ingestão em lote `/api/v1/iot/dispense/batch` |
+
+## Estrutura
+
+```text
+backend/
+├── database/
+│   ├── schema.sql          # DDL MySQL 8.0+ (users, fountains, user_devices, water_records, daily_summaries)
+│   └── seed.sql            # Usuário e bebedouro padrão (BEBA-B700)
+├── docker-compose.yml      # Container MySQL 8.4 com inicialização automática
+├── .env.example            # Variáveis de ambiente
+├── package.json
+└── src/
+    ├── app.js              # App Express + middlewares de segurança e rotas
+    ├── server.js           # Servidor HTTP ou HTTPS nativo + shutdown gracioso
+    ├── config/env.js
+    ├── database/
+    │   ├── pool.js         # Pool MySQL com transações
+    │   ├── migrate.js      # Executor do schema.sql
+    │   └── seed.js         # Popula dados iniciais
+    ├── middlewares/
+    ├── realtime/
+    │   └── streamManager.js # Hub SSE em tempo real
+    ├── routes/
+    ├── services/
+    └── utils/
+```
+
+## Como Rodar
+
+### 1. Subir o banco MySQL
+
+Com Docker:
+
+```bash
+cd backend
+docker compose up -d
+```
+
+Ou usando um MySQL local:
+
+```bash
+cd backend
+cp .env.example .env
+npm install
+npm run db:migrate
+npm run db:seed
+```
+
+### 2. Iniciar o servidor Node.js
+
+```bash
+cd backend
+npm install
+npm run dev
+```
+
+Servidor disponível em `http://localhost:3333` (ou `https://...` ao configurar `SSL_CERT_PATH` e `SSL_KEY_PATH`).
+
+### 3. Executar os testes
+
+```bash
+cd backend
+npm test
+```
+
+## Principais Endpoints
+
+- `GET /health` — Saúde da API e conexão com o MySQL
+- `POST /api/v1/auth/register` — Cadastro de usuário (com `nfcTagUid` opcional)
+- `POST /api/v1/auth/login` — Login e emissão de JWT
+- `GET /api/v1/auth/me` & `PATCH /api/v1/auth/me/nfc` — Perfil e atualização de tag NFC
+- `POST /api/v1/iot/dispense` — Recebe evento do ESP32 (`X-Device-Code`, `X-Device-Key`)
+- `POST /api/v1/iot/dispense/batch` — Recebe lote de eventos do ESP32
+- `POST /api/v1/iot/heartbeat` — Heartbeat do bebedouro
+- `GET /api/v1/iot/identify/:nfcTagUid` — Consulta rápida de usuário por NFC no hardware
+- `GET /api/v1/water/dashboard` — Resumo do dia, streak, registros, metas e dispositivos
+- `GET /api/v1/water/calendar?year=2026&month=12` — Dias do mês com `goalMet`
+- `GET /api/v1/water/stats?year=2026` — Estatísticas anuais
+- `GET /api/v1/water/records` | `POST /api/v1/water/records` | `DELETE /api/v1/water/records/last` | `DELETE /api/v1/water/records/:id`
+- `GET /api/v1/devices` | `POST /api/v1/devices/pair` | `DELETE /api/v1/devices/:code`
+- `GET /api/v1/settings` | `PUT /api/v1/settings`
+- `GET /api/v1/stream` — Stream SSE para atualizações em tempo real
+
+### Exemplo de requisição do ESP32 (`RF01` + `RF02`)
+
+```http
+POST /api/v1/iot/dispense HTTP/1.1
+Content-Type: application/json
+X-Device-Code: BEBA-B700
+X-Device-Key: dev-fountain-secret-b700
+
+{
+  "nfcTagUid": "NFC-USER-001",
+  "amountMl": 350,
+  "idempotencyKey": "BEBA-B700-1733064000-001"
+}
+```
