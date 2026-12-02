@@ -41,6 +41,13 @@ export function createApp({ db, config, streamManager = createStreamManager() })
     legacyHeaders: false,
   });
 
+  const authLimiter = rateLimit({
+    windowMs: config.rateLimit.windowMs,
+    max: config.rateLimit.authMaxRequests,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
   const iotLimiter = rateLimit({
     windowMs: config.rateLimit.windowMs,
     max: config.rateLimit.iotMaxRequests,
@@ -74,7 +81,7 @@ export function createApp({ db, config, streamManager = createStreamManager() })
     }
   });
 
-  app.use('/api/v1/auth', standardLimiter, createAuthRoutes(authService, requireUserAuth));
+  app.use('/api/v1/auth', authLimiter, createAuthRoutes(authService, requireUserAuth));
   app.use('/api/v1/iot', iotLimiter, createIotRoutes(waterService, deviceService, requireDeviceAuth));
   app.use('/api/v1/water', standardLimiter, createWaterRoutes(waterService, requireUserAuth));
   app.use('/api/v1/devices', standardLimiter, createDeviceRoutes(deviceService, requireUserAuth));

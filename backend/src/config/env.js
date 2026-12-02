@@ -44,7 +44,11 @@ export function loadConfig(overrides = {}) {
     rateLimit: {
       windowMs: parseNumber(env.RATE_LIMIT_WINDOW_MS, 60_000),
       maxRequests: parseNumber(env.RATE_LIMIT_MAX_REQUESTS, 120),
+      authMaxRequests: parseNumber(env.AUTH_RATE_LIMIT_MAX_REQUESTS, 30),
       iotMaxRequests: parseNumber(env.IOT_RATE_LIMIT_MAX_REQUESTS, 600),
     },
+    smtpHost: env.SMTP_HOST?.trim() || '',
+    appResetUrl: env.APP_RESET_URL?.trim() || 'bebamais://reset-password',
+    dispenserDeviceKey: env.DISPENSER_DEVICE_KEY?.trim() || 'dev-fountain-secret-b700',
   };
 }

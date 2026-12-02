@@ -82,7 +82,7 @@ export function createWaterService(db, streamManager) {
 
     const user = await resolveUserByNfcOrId(tx, { nfcTagUid, userId });
     const consumedDate = dateOverride ?? dateKeyInTimezone(timestamp, user.timezone || 'America/Sao_Paulo');
-    const externalId = createExternalRecordId(timestamp);
+    const externalId = idempotencyKey && /^r-[a-z0-9-]+$/i.test(idempotencyKey) ? idempotencyKey.slice(0, 64) : createExternalRecordId(timestamp);
     const amount = Math.round(amountMl);
 
     await tx.query(
@@ -349,6 +349,89 @@ export function createWaterService(db, streamManager) {
     return rows.map(mapWaterRecord);
   }
 
+  async function syncOfflineRecords(userId, items) {
+    const user = await getUserOrThrow(db, userId);
+    const results = [];
+    let insertedCount = 0;
+    let deduplicatedCount = 0;
+
+    await db.withTransaction(async (tx) => {
+      for (const item of items) {
+        const timestamp = item.recordedAt ? new Date(item.recordedAt) : new Date();
+        if (Number.isNaN(timestamp.getTime())) {
+          throw new ValidationError('Timestamp recordedAt inválido na sincronização.');
+        }
+
+        const inserted = await insertIntakeTx(tx, {
+          userId: user.id,
+          amountMl: item.amountMl,
+          source: item.source ?? 'manual',
+          timestamp,
+          dateOverride: item.date ?? null,
+          idempotencyKey: item.idempotencyKey,
+        });
+
+        results.push({ deduplicated: inserted.deduplicated, record: inserted.record });
+        if (inserted.deduplicated) deduplicatedCount += 1;
+        else insertedCount += 1;
+      }
+    });
+
+    const dashboard = await getDashboard(userId);
+    if (insertedCount > 0 && streamManager) {
+      streamManager.emitToUser(userId, 'water.batch_recorded', {
+        today: dashboard.today,
+        streak: dashboard.streak,
+      });
+    }
+
+    return {
+      insertedCount,
+      deduplicatedCount,
+      items: results,
+      dashboard,
+    };
+  }
+
+  async function updateRecordByExternalId(userId, externalId, { amountMl }) {
+    const nextAmount = Math.round(amountMl);
+    const updated = await db.withTransaction(async (tx) => {
+      const rows = await tx.query(
+        `SELECT wr.*, f.code AS fountain_code
+         FROM water_records wr
+         LEFT JOIN fountains f ON f.id = wr.fountain_id
+         WHERE wr.user_id = ? AND wr.external_id = ? LIMIT 1`,
+        [userId, externalId]
+      );
+      if (rows.length === 0) {
+        throw new NotFoundError('Registro de água não encontrado.');
+      }
+
+      const target = rows[0];
+      const consumedDate = normalizeSqlDate(target.consumed_date);
+      const prevAmount = Number(target.amount_ml);
+      const delta = nextAmount - prevAmount;
+
+      await tx.query('UPDATE water_records SET amount_ml = ? WHERE id = ?', [nextAmount, target.id]);
+      if (delta !== 0) {
+        await tx.query(
+          `UPDATE daily_summaries
+           SET total_ml = GREATEST(0, CAST(total_ml AS SIGNED) + ?)
+           WHERE user_id = ? AND consumed_date = ?`,
+          [delta, userId, consumedDate]
+        );
+      }
+
+      return mapWaterRecord({ ...target, amount_ml: nextAmount });
+    });
+
+    const progress = await getProgressSnapshot(userId, updated.date);
+    if (streamManager) {
+      streamManager.emitToUser(userId, 'water.updated', { record: updated, progress });
+    }
+    return { record: updated, progress };
+  }
+
   async function deleteRecordByExternalId(userId, externalId) {
     const deleted = await db.withTransaction(async (tx) => {
       const rows = await tx.query(
@@ -477,6 +560,8 @@ export function createWaterService(db, streamManager) {
   return {
     recordWaterIntake,
     recordBatchIntake,
+    syncOfflineRecords,
+    updateRecordByExternalId,
     getDashboard,
     listRecords,
     deleteRecordByExternalId,

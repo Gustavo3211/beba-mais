@@ -19,15 +19,21 @@ CREATE TABLE IF NOT EXISTS users (
   email VARCHAR(190) NOT NULL,
   password_hash VARCHAR(255) NOT NULL,
   nfc_tag_uid VARCHAR(64) NULL COMMENT 'UID da tag NFC/RFID ou smartphone para identificação no bebedouro (RF02)',
+  friend_code VARCHAR(12) NULL COMMENT 'Código de amigo único de 6 caracteres',
   daily_goal_ml INT UNSIGNED NOT NULL DEFAULT 2000,
   default_cup_ml INT UNSIGNED NOT NULL DEFAULT 250,
   timezone VARCHAR(64) NOT NULL DEFAULT 'America/Sao_Paulo',
+  privacy_hide_from_rankings TINYINT(1) NOT NULL DEFAULT 0,
+  privacy_followers_only TINYINT(1) NOT NULL DEFAULT 0,
+  streak_freeze_week VARCHAR(10) NULL,
+  streak_freeze_date DATE NULL,
   last_seen_at DATETIME(3) NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   UNIQUE KEY uk_users_email (email),
   UNIQUE KEY uk_users_nfc_tag_uid (nfc_tag_uid),
+  UNIQUE KEY uk_users_friend_code (friend_code),
   CONSTRAINT chk_users_goal_range CHECK (daily_goal_ml BETWEEN 250 AND 10000),
   CONSTRAINT chk_users_cup_range CHECK (default_cup_ml BETWEEN 50 AND 2000)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -108,4 +114,38 @@ CREATE TABLE IF NOT EXISTS daily_summaries (
   KEY idx_daily_summaries_date (consumed_date),
   CONSTRAINT fk_daily_summaries_user
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 6. Tokens de recuperação de senha (uso único, expira em 1h)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS password_resets (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id BIGINT UNSIGNED NOT NULL,
+  token_hash CHAR(64) NOT NULL,
+  expires_at DATETIME(3) NOT NULL,
+  used_at DATETIME(3) NULL,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_password_resets_token_hash (token_hash),
+  KEY idx_password_resets_user (user_id),
+  CONSTRAINT fk_password_resets_user
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 7. Bloqueios entre usuários
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS blocks (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  blocker_id BIGINT UNSIGNED NOT NULL,
+  blocked_id BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_blocks_pair (blocker_id, blocked_id),
+  KEY idx_blocks_blocked (blocked_id),
+  CONSTRAINT fk_blocks_blocker
+    FOREIGN KEY (blocker_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_blocks_blocked
+    FOREIGN KEY (blocked_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

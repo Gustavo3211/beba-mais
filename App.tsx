@@ -8,15 +8,18 @@ import { BrandDrop, NfcIcon } from './src/components/Icons';
 import { NfcModal } from './src/components/NfcModal';
 import { PressableScale } from './src/components/PressableScale';
 import { SettingsModal } from './src/components/SettingsModal';
+import { OfflineBanner } from './src/components/StateViews';
 import { Toast, ToastState } from './src/components/Toast';
 import { numberFormat } from './src/logic';
 import { configureNotifications, syncNotifications } from './src/notifications';
+import { AuthScreen } from './src/screens/AuthScreen';
 import { CalendarScreen } from './src/screens/CalendarScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
+import { PrivacyScreen } from './src/screens/PrivacyScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { useWaterStore } from './src/store';
 import { colors } from './src/theme';
-import { Settings } from './src/types';
+import { Settings, WaterRecord } from './src/types';
 
 export default function App() {
   return (
@@ -29,10 +32,10 @@ export default function App() {
 
 function AppShell() {
   const insets = useSafeAreaInsets();
-  const { state, addWater, undoLast, updateSettings, addDevice, touch } = useWaterStore();
   const [tab, setTab] = useState<Tab>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nfcOpen, setNfcOpen] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const slideX = useRef(new Animated.Value(0)).current;
@@ -41,7 +44,38 @@ function AppShell() {
   const showToast = useCallback((message: string) => setToast({ message, id: Date.now() }), []);
   const hideToast = useCallback(() => setToast(null), []);
 
-  // Permissão + canal de notificação na primeira abertura (e marca a visita atual).
+  const handleExternalRecorded = useCallback(
+    (record: WaterRecord) => {
+      const label = record.bottleName ? `${record.bottleName}: ` : '';
+      showToast(`${label}+${numberFormat(record.amount)} ml`);
+    },
+    [showToast]
+  );
+
+  const {
+    state,
+    authMode,
+    token,
+    user,
+    isOffline,
+    pendingSyncCount,
+    addWater,
+    undoLast,
+    updateSettings,
+    addDevice,
+    touch,
+    login,
+    register,
+    continueOffline,
+    openAuth,
+    logout,
+    updateProfile,
+    changePassword,
+    forgotPassword,
+    resetPassword,
+    deleteAccount,
+  } = useWaterStore({ onExternalWaterRecorded: handleExternalRecorded });
+
   const configured = useRef(false);
   useEffect(() => {
     if (!state) return;
@@ -52,7 +86,6 @@ function AppShell() {
     touch();
   }, [state, touch]);
 
-  // Reagenda os lembretes sempre que o estado muda (registro, meta, última visita).
   useEffect(() => {
     if (state) syncNotifications(state);
   }, [state]);
@@ -87,13 +120,29 @@ function AppShell() {
     [tab, slideX, fade]
   );
 
-  if (!state) {
+  if (!state || authMode === 'loading') {
     return (
       <View style={[styles.root, styles.loading]}>
         <Text style={styles.loadingBrand}>
           BEBA<Text style={styles.brandPlus}>+</Text>
         </Text>
         <Text style={styles.loadingText}>Carregando…</Text>
+      </View>
+    );
+  }
+
+  if (authMode === 'prompt') {
+    return (
+      <View style={styles.root}>
+        <AuthScreen
+          onLogin={login}
+          onRegister={register}
+          onForgotPassword={forgotPassword}
+          onResetPassword={resetPassword}
+          onContinueOffline={continueOffline}
+          onToast={showToast}
+        />
+        <Toast toast={toast} bottomInset={insets.bottom} onHide={hideToast} />
       </View>
     );
   }
@@ -138,15 +187,15 @@ function AppShell() {
           </PressableScale>
         </View>
 
+        {isOffline ? <OfflineBanner pendingCount={pendingSyncCount} /> : null}
+
         <ScrollView
           ref={scrollRef}
           style={styles.scroll}
           contentContainerStyle={{ paddingBottom: 96 + insets.bottom }}
           showsVerticalScrollIndicator={false}
         >
-          <Animated.View
-            style={{ opacity: fade, transform: [{ translateX: slideX }] }}
-          >
+          <Animated.View style={{ opacity: fade, transform: [{ translateX: slideX }] }}>
             {tab === 'home' ? (
               <HomeScreen
                 state={state}
@@ -156,7 +205,22 @@ function AppShell() {
               />
             ) : null}
             {tab === 'calendar' ? <CalendarScreen state={state} /> : null}
-            {tab === 'profile' ? <ProfileScreen state={state} onToast={showToast} /> : null}
+            {tab === 'profile' ? (
+              <ProfileScreen
+                state={state}
+                user={user}
+                onToast={showToast}
+                onOpenAuth={openAuth}
+                onLogout={logout}
+                onUpdateName={(name) => updateProfile({ name })}
+                onChangePassword={changePassword}
+                onDeleteAccount={deleteAccount}
+                onOpenPrivacy={() => setPrivacyOpen(true)}
+                onOpenBottles={() => showToast('Garrafas disponíveis na próxima etapa.')}
+                onOpenReminders={() => showToast('Lembretes disponíveis na próxima etapa.')}
+                onOpenAchievements={() => showToast('Conquistas disponíveis na próxima etapa.')}
+              />
+            ) : null}
           </Animated.View>
         </ScrollView>
       </View>
@@ -174,6 +238,14 @@ function AppShell() {
         devices={state.devices}
         onClose={() => setNfcOpen(false)}
         onConnect={addDevice}
+      />
+      <PrivacyScreen
+        visible={privacyOpen}
+        token={token}
+        user={user}
+        onClose={() => setPrivacyOpen(false)}
+        onUpdatePrivacy={(privacy) => updateProfile({ privacy })}
+        onToast={showToast}
       />
     </View>
   );

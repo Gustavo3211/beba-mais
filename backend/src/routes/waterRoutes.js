@@ -9,6 +9,26 @@ const manualRecordSchema = z.object({
   amountMl: z.number().int().min(1).max(5000),
   recordedAt: z.string().datetime({ offset: true }).optional(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data deve estar no formato YYYY-MM-DD.').optional(),
+  idempotencyKey: z.string().trim().min(3).max(100).optional(),
+  source: z.enum(['manual', 'phone_tap']).optional(),
+});
+
+const syncRecordsSchema = z.object({
+  records: z
+    .array(
+      z.object({
+        idempotencyKey: z.string().trim().min(3).max(100),
+        amountMl: z.number().int().min(1).max(5000),
+        recordedAt: z.string().datetime({ offset: true }).optional(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        source: z.enum(['manual', 'phone_tap']).optional(),
+      })
+    )
+    .max(500),
+});
+
+const updateRecordSchema = z.object({
+  amountMl: z.number().int().min(1).max(5000),
 });
 
 export function createWaterRoutes(waterService, requireUserAuth) {
@@ -43,11 +63,24 @@ export function createWaterRoutes(waterService, requireUserAuth) {
     const result = await waterService.recordWaterIntake({
       userId: req.user.id,
       amountMl: req.body.amountMl,
-      source: 'manual',
+      source: req.body.source ?? 'manual',
       recordedAt: req.body.recordedAt ?? null,
       dateOverride: req.body.date ?? null,
+      idempotencyKey: req.body.idempotencyKey ?? null,
     });
-    res.status(201).json(result);
+    res.status(result.deduplicated ? 200 : 201).json(result);
+  });
+
+  router.post('/records/sync', validateBody(syncRecordsSchema), async (req, res) => {
+    const result = await waterService.syncOfflineRecords(req.user.id, req.body.records);
+    res.status(200).json(result);
+  });
+
+  router.patch('/records/:id', validateBody(updateRecordSchema), async (req, res) => {
+    const result = await waterService.updateRecordByExternalId(req.user.id, req.params.id, {
+      amountMl: req.body.amountMl,
+    });
+    res.status(200).json(result);
   });
 
   router.delete('/records/last', async (req, res) => {

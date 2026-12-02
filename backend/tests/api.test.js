@@ -18,6 +18,8 @@ function createInMemoryDb() {
 
   const state = {
     users: [],
+    passwordResets: [],
+    blocks: [],
     fountains: [
       {
         id: 1,
@@ -43,6 +45,9 @@ function createInMemoryDb() {
     if (normalized.startsWith('SELECT id FROM users WHERE email = ?')) {
       return state.users.filter((u) => u.email === params[0]).map((u) => ({ id: u.id }));
     }
+    if (normalized.startsWith('SELECT id FROM users WHERE friend_code = ?')) {
+      return state.users.filter((u) => u.friend_code === params[0]).map((u) => ({ id: u.id }));
+    }
     if (normalized.startsWith('SELECT id FROM users WHERE nfc_tag_uid = ? AND id <> ?')) {
       return state.users.filter((u) => u.nfc_tag_uid === params[0] && u.id !== Number(params[1])).map((u) => ({ id: u.id }));
     }
@@ -57,13 +62,19 @@ function createInMemoryDb() {
         email: params[1],
         password_hash: params[2],
         nfc_tag_uid: params[3],
-        daily_goal_ml: params[4],
-        default_cup_ml: params[5],
-        timezone: params[6],
+        friend_code: params[4],
+        daily_goal_ml: params[5],
+        default_cup_ml: params[6],
+        timezone: params[7],
+        privacy_hide_from_rankings: 0,
+        privacy_followers_only: 0,
         last_seen_at: new Date(),
       };
       state.users.push(row);
       return { insertId: id };
+    }
+    if (normalized.startsWith('SELECT id, email, name FROM users WHERE email = ?')) {
+      return state.users.filter((u) => u.email === params[0]);
     }
     if (normalized.startsWith('SELECT * FROM users WHERE id = ?')) {
       return state.users.filter((u) => u.id === Number(params[0]));
@@ -85,6 +96,37 @@ function createInMemoryDb() {
       if (u) u.last_seen_at = new Date();
       return { affectedRows: u ? 1 : 0 };
     }
+    if (normalized.startsWith('UPDATE users SET friend_code = ? WHERE id = ?')) {
+      const u = state.users.find((item) => item.id === Number(params[1]));
+      if (u) u.friend_code = params[0];
+      return { affectedRows: u ? 1 : 0 };
+    }
+    if (normalized.startsWith('UPDATE users SET name = ?, privacy_hide_from_rankings = ?, privacy_followers_only = ? WHERE id = ?')) {
+      const u = state.users.find((item) => item.id === Number(params[3]));
+      if (u) {
+        u.name = params[0];
+        u.privacy_hide_from_rankings = params[1];
+        u.privacy_followers_only = params[2];
+      }
+      return { affectedRows: u ? 1 : 0 };
+    }
+    if (normalized.startsWith('UPDATE users SET password_hash = ? WHERE id = ?')) {
+      const u = state.users.find((item) => item.id === Number(params[1]));
+      if (u) u.password_hash = params[0];
+      return { affectedRows: u ? 1 : 0 };
+    }
+    if (normalized.startsWith('DELETE FROM users WHERE id = ?')) {
+      const uid = Number(params[0]);
+      const before = state.users.length;
+      state.users = state.users.filter((u) => u.id !== uid);
+      state.waterRecords = state.waterRecords.filter((r) => r.user_id !== uid);
+      for (const key of [...state.dailySummaries.keys()]) {
+        if (key.startsWith(`${uid}:`)) state.dailySummaries.delete(key);
+      }
+      state.passwordResets = state.passwordResets.filter((p) => p.user_id !== uid);
+      state.blocks = state.blocks.filter((b) => b.blocker_id !== uid && b.blocked_id !== uid);
+      return { affectedRows: before - state.users.length };
+    }
     if (normalized.startsWith('UPDATE users SET nfc_tag_uid = ? WHERE id = ?')) {
       const u = state.users.find((item) => item.id === Number(params[1]));
       if (u) u.nfc_tag_uid = params[0];
@@ -97,6 +139,47 @@ function createInMemoryDb() {
         u.default_cup_ml = params[1];
       }
       return { affectedRows: u ? 1 : 0 };
+    }
+
+    // PASSWORD RESETS & BLOCKS
+    if (normalized.startsWith('UPDATE password_resets SET used_at = NOW(3) WHERE user_id = ?')) {
+      state.passwordResets.forEach((r) => {
+        if (r.user_id === Number(params[0]) && !r.used_at) r.used_at = new Date();
+      });
+      return { affectedRows: 1 };
+    }
+    if (normalized.startsWith('INSERT INTO password_resets')) {
+      state.passwordResets.push({
+        id: state.passwordResets.length + 1,
+        user_id: Number(params[0]),
+        token_hash: params[1],
+        expires_at: params[2],
+        used_at: null,
+      });
+      return { insertId: state.passwordResets.length };
+    }
+    if (normalized.startsWith('SELECT id, user_id, expires_at, used_at FROM password_resets WHERE token_hash = ?')) {
+      return state.passwordResets.filter((r) => r.token_hash === params[0]);
+    }
+    if (normalized.startsWith('UPDATE password_resets SET used_at = NOW(3) WHERE id = ?')) {
+      const r = state.passwordResets.find((item) => item.id === Number(params[0]));
+      if (r) r.used_at = new Date();
+      return { affectedRows: r ? 1 : 0 };
+    }
+    if (normalized.includes('FROM blocks b INNER JOIN users u')) {
+      return state.blocks
+        .filter((b) => b.blocker_id === Number(params[0]))
+        .map((b) => {
+          const u = state.users.find((item) => item.id === b.blocked_id);
+          return { id: u.id, name: u.name, friend_code: u.friend_code, created_at: b.created_at };
+        });
+    }
+    if (normalized.startsWith('DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?')) {
+      const before = state.blocks.length;
+      state.blocks = state.blocks.filter(
+        (b) => !(b.blocker_id === Number(params[0]) && b.blocked_id === Number(params[1]))
+      );
+      return { affectedRows: before - state.blocks.length };
     }
 
     // FOUNTAINS & DEVICES
@@ -206,6 +289,28 @@ function createInMemoryDb() {
         .sort((a, b) => new Date(b.recorded_at) - new Date(a.recorded_at) || b.id - a.id)
         .slice(0, 1)
         .map((r) => ({ external_id: r.external_id }));
+    }
+    if (normalized.includes('FROM water_records wr') && normalized.includes('WHERE wr.user_id = ? AND wr.external_id = ?')) {
+      return state.waterRecords
+        .filter((r) => r.user_id === Number(params[0]) && r.external_id === params[1])
+        .map((r) => ({
+          ...r,
+          fountain_code: state.fountains.find((f) => f.id === r.fountain_id)?.code ?? null,
+        }));
+    }
+    if (normalized.startsWith('UPDATE water_records SET amount_ml = ? WHERE id = ?')) {
+      const r = state.waterRecords.find((item) => item.id === Number(params[1]));
+      if (r) r.amount_ml = Number(params[0]);
+      return { affectedRows: r ? 1 : 0 };
+    }
+    if (normalized.startsWith('UPDATE daily_summaries SET total_ml = GREATEST(0, CAST(total_ml AS SIGNED) + ?)')) {
+      const delta = Number(params[0]);
+      const userId = Number(params[1]);
+      const date = normalizeSqlDate(params[2]);
+      const key = `${userId}:${date}`;
+      const existing = state.dailySummaries.get(key);
+      if (existing) existing.total_ml = Math.max(0, existing.total_ml + delta);
+      return { affectedRows: existing ? 1 : 0 };
     }
     if (normalized.startsWith('SELECT id, external_id, amount_ml, consumed_date FROM water_records WHERE user_id = ? AND external_id = ?')) {
       return state.waterRecords.filter(
@@ -500,6 +605,97 @@ test('Segurança RNF01: rejeita dispositivo inválido e exige HTTPS quando ENFOR
       body: JSON.stringify({ nfcTagUid: 'NFC-TAG-999', amountMl: 250 }),
     });
     assert.equal(badDevice.status, 401);
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('Auth avançado: edição de perfil/privacidade, troca e reset de senha, sync idempotente e exclusão de conta', async () => {
+  const srv = await startTestServer();
+  try {
+    const reg = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Ana Lima',
+        email: 'ana@bebamais.app',
+        password: 'password123',
+      }),
+    });
+    assert.equal(reg.status, 201);
+    const { token, user } = await reg.json();
+    assert.equal(user.friendCode.length, 6);
+
+    // Sync offline sem duplicação
+    const syncBody = {
+      records: [
+        { idempotencyKey: 'r-local-1', amountMl: 300, source: 'manual' },
+        { idempotencyKey: 'r-local-2', amountMl: 400, source: 'manual' },
+      ],
+    };
+    const sync1 = await fetch(`${srv.baseUrl}/api/v1/water/records/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(syncBody),
+    });
+    assert.equal(sync1.status, 200);
+    assert.equal((await sync1.json()).insertedCount, 2);
+
+    const sync2 = await fetch(`${srv.baseUrl}/api/v1/water/records/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(syncBody),
+    });
+    const sync2Data = await sync2.json();
+    assert.equal(sync2Data.insertedCount, 0);
+    assert.equal(sync2Data.deduplicatedCount, 2);
+
+    // Editar registro
+    const editRes = await fetch(`${srv.baseUrl}/api/v1/water/records/r-local-1`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ amountMl: 500 }),
+    });
+    assert.equal(editRes.status, 200);
+    assert.equal((await editRes.json()).progress.consumedMl, 900);
+
+    // Editar nome e privacidade
+    const patchMe = await fetch(`${srv.baseUrl}/api/v1/auth/me`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        name: 'Ana Silva',
+        privacy: { hideFromRankings: true, followersOnly: true },
+      }),
+    });
+    assert.equal(patchMe.status, 200);
+    const updatedUser = (await patchMe.json()).user;
+    assert.equal(updatedUser.name, 'Ana Silva');
+    assert.equal(updatedUser.privacy.hideFromRankings, true);
+
+    // Trocar senha
+    const passRes = await fetch(`${srv.baseUrl}/api/v1/auth/me/password`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ currentPassword: 'password123', newPassword: 'newpassword123' }),
+    });
+    assert.equal(passRes.status, 200);
+
+    // Excluir conta com senha errada falha, com senha certa apaga
+    const delWrong = await fetch(`${srv.baseUrl}/api/v1/auth/me`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ password: 'wrong' }),
+    });
+    assert.equal(delWrong.status, 401);
+
+    const delOk = await fetch(`${srv.baseUrl}/api/v1/auth/me`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ password: 'newpassword123' }),
+    });
+    assert.equal(delOk.status, 200);
+    assert.equal(srv.db.state.users.length, 0);
   } finally {
     await srv.stop();
   }

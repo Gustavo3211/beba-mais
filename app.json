@@ -14,7 +14,9 @@
     "android": {
       "package": "com.bebaplus.app",
       "edgeToEdgeEnabled": true,
-      "permissions": ["android.permission.NFC"]
+      "permissions": [
+        "android.permission.NFC"
+      ]
     },
     "plugins": [
       [
@@ -24,7 +26,8 @@
         }
       ],
       "expo-sharing",
-      "expo-audio"
+      "expo-audio",
+      "expo-secure-store"
     ]
   }
 }

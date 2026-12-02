@@ -176,6 +176,13 @@ export function sanitizeState(input: unknown): AppState | null {
     const candidate = item as Partial<WaterRecord>;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(candidate.date))) return;
     if (!(Number(candidate.amount) > 0)) return;
+    const source =
+      candidate.source === 'manual' ||
+      candidate.source === 'dispenser' ||
+      candidate.source === 'phone_tap' ||
+      candidate.source === 'iot'
+        ? candidate.source
+        : undefined;
     records.push({
       id: typeof candidate.id === 'string' ? candidate.id : `r-restored-${index}`,
       date: String(candidate.date),
@@ -184,6 +191,10 @@ export function sanitizeState(input: unknown): AppState | null {
         typeof candidate.timestamp === 'string'
           ? candidate.timestamp
           : `${candidate.date}T12:00:00.000Z`,
+      ...(source ? { source } : {}),
+      ...(candidate.bottleId != null ? { bottleId: Number(candidate.bottleId) } : {}),
+      ...(typeof candidate.bottleName === 'string' ? { bottleName: candidate.bottleName } : {}),
+      ...(typeof candidate.dispenserId === 'string' ? { dispenserId: candidate.dispenserId } : {}),
     });
   });
 
