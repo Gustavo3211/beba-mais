@@ -1,0 +1,111 @@
+-- ============================================================================
+-- BEBA+ (Sistema Bebedouro Inteligente) - Schema MySQL 8.0+
+-- Fase 2: Backend Node.js + Banco de Dados Relacional MySQL
+-- Requisitos atendidos: RF01-RF05, RNF01-RNF03
+-- ============================================================================
+
+CREATE DATABASE IF NOT EXISTS beba_mais
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+USE beba_mais;
+
+-- ----------------------------------------------------------------------------
+-- 1. Usuários e metas pessoais de hidratação
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS users (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  name VARCHAR(120) NOT NULL,
+  email VARCHAR(190) NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  nfc_tag_uid VARCHAR(64) NULL COMMENT 'UID da tag NFC/RFID ou smartphone para identificação no bebedouro (RF02)',
+  daily_goal_ml INT UNSIGNED NOT NULL DEFAULT 2000,
+  default_cup_ml INT UNSIGNED NOT NULL DEFAULT 250,
+  timezone VARCHAR(64) NOT NULL DEFAULT 'America/Sao_Paulo',
+  last_seen_at DATETIME(3) NULL,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_users_email (email),
+  UNIQUE KEY uk_users_nfc_tag_uid (nfc_tag_uid),
+  CONSTRAINT chk_users_goal_range CHECK (daily_goal_ml BETWEEN 250 AND 10000),
+  CONSTRAINT chk_users_cup_range CHECK (default_cup_ml BETWEEN 50 AND 2000)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 2. Bebedouros inteligentes (Hardware Edge - ESP32 + Fluxômetro)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS fountains (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  code VARCHAR(64) NOT NULL COMMENT 'Código de pareamento NFC exibido no app (ex: BEBA-B700)',
+  name VARCHAR(120) NOT NULL,
+  location VARCHAR(160) NULL,
+  api_key_hash CHAR(64) NOT NULL COMMENT 'Hash SHA-256 da chave secreta do dispositivo ESP32 (RNF01)',
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  last_heartbeat_at DATETIME(3) NULL,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_fountains_code (code),
+  KEY idx_fountains_active (is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 3. Pareamento entre usuários e bebedouros via NFC
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_devices (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id BIGINT UNSIGNED NOT NULL,
+  fountain_id BIGINT UNSIGNED NOT NULL,
+  paired_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_user_devices_pair (user_id, fountain_id),
+  KEY idx_user_devices_fountain (fountain_id),
+  CONSTRAINT fk_user_devices_user
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_user_devices_fountain
+    FOREIGN KEY (fountain_id) REFERENCES fountains (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 4. Registros de ingestão de água (alto volume de pacotes IoT - RNF03)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS water_records (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  external_id VARCHAR(64) NOT NULL COMMENT 'Identificador compatível com o cliente móvel',
+  user_id BIGINT UNSIGNED NOT NULL,
+  fountain_id BIGINT UNSIGNED NULL COMMENT 'NULL quando o registro é manual no app',
+  amount_ml INT UNSIGNED NOT NULL COMMENT 'Volume dispensado/consumido em mililitros (RF01)',
+  source ENUM('iot', 'manual') NOT NULL DEFAULT 'iot',
+  nfc_tag_uid VARCHAR(64) NULL COMMENT 'Tag NFC lida no momento da dispensação',
+  idempotency_key VARCHAR(100) NULL COMMENT 'Evita duplicidade em retentativas de rede do ESP32',
+  consumed_date DATE NOT NULL COMMENT 'Data local YYYY-MM-DD para consolidação diária/calendário',
+  recorded_at DATETIME(3) NOT NULL COMMENT 'Timestamp UTC do fim da dispensação',
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_water_records_external_id (external_id),
+  UNIQUE KEY uk_water_records_idempotency (idempotency_key),
+  KEY idx_water_records_user_date (user_id, consumed_date, recorded_at DESC),
+  KEY idx_water_records_fountain_time (fountain_id, recorded_at DESC),
+  CONSTRAINT fk_water_records_user
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_water_records_fountain
+    FOREIGN KEY (fountain_id) REFERENCES fountains (id) ON DELETE SET NULL,
+  CONSTRAINT chk_water_records_amount CHECK (amount_ml BETWEEN 1 AND 5000)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 5. Sumário diário materializado (Calendário RF04, Streak RF05 e RNF02 < 5s)
+-- Mantido de forma atômica via transação a cada inserção/remoção de registro
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS daily_summaries (
+  user_id BIGINT UNSIGNED NOT NULL,
+  consumed_date DATE NOT NULL,
+  total_ml INT UNSIGNED NOT NULL DEFAULT 0,
+  records_count INT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (user_id, consumed_date),
+  KEY idx_daily_summaries_date (consumed_date),
+  CONSTRAINT fk_daily_summaries_user
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

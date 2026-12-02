@@ -1,0 +1,28 @@
+{
+  "name": "beba-mais-backend",
+  "version": "1.0.0",
+  "description": "Backend REST API (Node.js) e banco relacional MySQL para o sistema IoT Bebedouro Inteligente BEBA+ (Fase 2)",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "db:migrate": "node src/database/migrate.js",
+    "db:seed": "node src/database/seed.js",
+    "test": "node --test tests/**/*.test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.5.0",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "mysql2": "^3.14.1",
+    "zod": "^3.25.32"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

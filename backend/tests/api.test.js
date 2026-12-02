@@ -1,0 +1,506 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import test from 'node:test';
+
+import { createApp } from '../src/app.js';
+import { loadConfig } from '../src/config/env.js';
+import { hashDeviceKey } from '../src/utils/crypto.js';
+import { dateKeyInTimezone, normalizeSqlDate } from '../src/utils/dates.js';
+
+/**
+ * Simulador em memória das tabelas MySQL para testar toda a camada HTTP,
+ * autenticação, regras de negócio, SSE e transações sem depender de daemon externo.
+ */
+function createInMemoryDb() {
+  let userSeq = 1;
+  let recordSeq = 1;
+  let deviceLinkSeq = 1;
+
+  const state = {
+    users: [],
+    fountains: [
+      {
+        id: 1,
+        code: 'BEBA-B700',
+        name: 'Bebedouro Inteligente Central',
+        location: 'UNIFACISA - Bloco Principal',
+        api_key_hash: hashDeviceKey('dev-fountain-secret-b700'),
+        is_active: 1,
+        last_heartbeat_at: null,
+      },
+    ],
+    userDevices: [],
+    waterRecords: [],
+    dailySummaries: new Map(), // `${userId}:${date}` -> { user_id, consumed_date, total_ml, records_count }
+  };
+
+  async function query(sql, params = []) {
+    const normalized = sql.replace(/\s+/g, ' ').trim();
+
+    if (normalized === 'SELECT 1 AS ok') return [{ ok: 1 }];
+
+    // USERS
+    if (normalized.startsWith('SELECT id FROM users WHERE email = ?')) {
+      return state.users.filter((u) => u.email === params[0]).map((u) => ({ id: u.id }));
+    }
+    if (normalized.startsWith('SELECT id FROM users WHERE nfc_tag_uid = ? AND id <> ?')) {
+      return state.users.filter((u) => u.nfc_tag_uid === params[0] && u.id !== Number(params[1])).map((u) => ({ id: u.id }));
+    }
+    if (normalized.startsWith('SELECT id FROM users WHERE nfc_tag_uid = ?')) {
+      return state.users.filter((u) => u.nfc_tag_uid === params[0]).map((u) => ({ id: u.id }));
+    }
+    if (normalized.startsWith('INSERT INTO users')) {
+      const id = userSeq++;
+      const row = {
+        id,
+        name: params[0],
+        email: params[1],
+        password_hash: params[2],
+        nfc_tag_uid: params[3],
+        daily_goal_ml: params[4],
+        default_cup_ml: params[5],
+        timezone: params[6],
+        last_seen_at: new Date(),
+      };
+      state.users.push(row);
+      return { insertId: id };
+    }
+    if (normalized.startsWith('SELECT * FROM users WHERE id = ?')) {
+      return state.users.filter((u) => u.id === Number(params[0]));
+    }
+    if (normalized.startsWith('SELECT * FROM users WHERE email = ?')) {
+      return state.users.filter((u) => u.email === params[0]);
+    }
+    if (normalized.startsWith('SELECT id, name, daily_goal_ml, default_cup_ml, timezone, last_seen_at FROM users WHERE id = ?')) {
+      return state.users.filter((u) => u.id === Number(params[0]));
+    }
+    if (normalized.startsWith('SELECT id, name, daily_goal_ml, default_cup_ml, timezone, last_seen_at FROM users WHERE nfc_tag_uid = ?')) {
+      return state.users.filter((u) => u.nfc_tag_uid === params[0]);
+    }
+    if (normalized.startsWith('SELECT id, name, daily_goal_ml, default_cup_ml, timezone FROM users WHERE nfc_tag_uid = ?')) {
+      return state.users.filter((u) => u.nfc_tag_uid === params[0]);
+    }
+    if (normalized.startsWith('UPDATE users SET last_seen_at = NOW(3) WHERE id = ?')) {
+      const u = state.users.find((item) => item.id === Number(params[0]));
+      if (u) u.last_seen_at = new Date();
+      return { affectedRows: u ? 1 : 0 };
+    }
+    if (normalized.startsWith('UPDATE users SET nfc_tag_uid = ? WHERE id = ?')) {
+      const u = state.users.find((item) => item.id === Number(params[1]));
+      if (u) u.nfc_tag_uid = params[0];
+      return { affectedRows: u ? 1 : 0 };
+    }
+    if (normalized.startsWith('UPDATE users SET daily_goal_ml = ?, default_cup_ml = ? WHERE id = ?')) {
+      const u = state.users.find((item) => item.id === Number(params[2]));
+      if (u) {
+        u.daily_goal_ml = params[0];
+        u.default_cup_ml = params[1];
+      }
+      return { affectedRows: u ? 1 : 0 };
+    }
+
+    // FOUNTAINS & DEVICES
+    if (normalized.startsWith('SELECT id, code, name, location, api_key_hash, is_active FROM fountains WHERE code = ?')) {
+      return state.fountains.filter((f) => f.code === params[0]);
+    }
+    if (normalized.startsWith('SELECT id, code, name, location, is_active FROM fountains WHERE code = ?')) {
+      return state.fountains.filter((f) => f.code === params[0]);
+    }
+    if (normalized.startsWith('UPDATE fountains SET last_heartbeat_at =')) {
+      const id = params.length === 2 ? Number(params[1]) : Number(params[0]);
+      const f = state.fountains.find((item) => item.id === id);
+      if (f) f.last_heartbeat_at = params.length === 2 ? params[0] : new Date();
+      return { affectedRows: f ? 1 : 0 };
+    }
+    if (normalized.startsWith('INSERT INTO user_devices')) {
+      const exists = state.userDevices.find(
+        (d) => d.user_id === Number(params[0]) && d.fountain_id === Number(params[1])
+      );
+      if (!exists) {
+        state.userDevices.push({
+          id: deviceLinkSeq++,
+          user_id: Number(params[0]),
+          fountain_id: Number(params[1]),
+          paired_at: new Date(),
+        });
+      }
+      return { affectedRows: 1 };
+    }
+    if (normalized.includes('FROM user_devices ud INNER JOIN fountains f') && normalized.includes('ud.fountain_id = ?')) {
+      const link = state.userDevices.find(
+        (d) => d.user_id === Number(params[0]) && d.fountain_id === Number(params[1])
+      );
+      if (!link) return [];
+      const f = state.fountains.find((item) => item.id === link.fountain_id);
+      return [{ code: f.code, name: f.name, location: f.location, paired_at: link.paired_at }];
+    }
+    if (normalized.includes('FROM user_devices ud INNER JOIN fountains f') && normalized.includes('WHERE ud.user_id = ?')) {
+      return state.userDevices
+        .filter((d) => d.user_id === Number(params[0]))
+        .map((d) => {
+          const f = state.fountains.find((item) => item.id === d.fountain_id);
+          return {
+            code: f.code,
+            name: f.name,
+            location: f.location,
+            is_active: f.is_active,
+            last_heartbeat_at: f.last_heartbeat_at,
+            paired_at: d.paired_at,
+          };
+        });
+    }
+    if (normalized.startsWith('DELETE ud FROM user_devices ud')) {
+      const fountain = state.fountains.find((f) => f.code === params[1]);
+      if (!fountain) return { affectedRows: 0 };
+      const before = state.userDevices.length;
+      state.userDevices = state.userDevices.filter(
+        (d) => !(d.user_id === Number(params[0]) && d.fountain_id === fountain.id)
+      );
+      return { affectedRows: before - state.userDevices.length };
+    }
+
+    // WATER RECORDS
+    if (normalized.includes('FROM water_records wr') && normalized.includes('WHERE wr.idempotency_key = ?')) {
+      return state.waterRecords
+        .filter((r) => r.idempotency_key === params[0])
+        .map((r) => ({
+          ...r,
+          fountain_code: state.fountains.find((f) => f.id === r.fountain_id)?.code ?? null,
+        }));
+    }
+    if (normalized.startsWith('INSERT INTO water_records')) {
+      const id = recordSeq++;
+      const row = {
+        id,
+        external_id: params[0],
+        user_id: Number(params[1]),
+        fountain_id: params[2] ? Number(params[2]) : null,
+        amount_ml: Number(params[3]),
+        source: params[4],
+        nfc_tag_uid: params[5],
+        idempotency_key: params[6],
+        consumed_date: params[7],
+        recorded_at: params[8],
+      };
+      state.waterRecords.push(row);
+      return { insertId: id };
+    }
+    if (normalized.startsWith('SELECT wr.*, f.code AS fountain_code FROM water_records wr')) {
+      let rows = state.waterRecords.filter((r) => r.user_id === Number(params[0]));
+      if (normalized.includes('AND wr.consumed_date = ?')) {
+        rows = rows.filter((r) => r.consumed_date === params[1]);
+      } else if (normalized.includes('BETWEEN ? AND ?')) {
+        rows = rows.filter((r) => r.consumed_date >= params[1] && r.consumed_date <= params[2]);
+      }
+      return rows
+        .slice()
+        .sort((a, b) => new Date(b.recorded_at) - new Date(a.recorded_at))
+        .map((r) => ({
+          ...r,
+          fountain_code: state.fountains.find((f) => f.id === r.fountain_id)?.code ?? null,
+        }));
+    }
+    if (normalized.startsWith('SELECT external_id FROM water_records WHERE user_id = ? AND consumed_date = ?')) {
+      return state.waterRecords
+        .filter((r) => r.user_id === Number(params[0]) && r.consumed_date === params[1])
+        .sort((a, b) => new Date(b.recorded_at) - new Date(a.recorded_at) || b.id - a.id)
+        .slice(0, 1)
+        .map((r) => ({ external_id: r.external_id }));
+    }
+    if (normalized.startsWith('SELECT id, external_id, amount_ml, consumed_date FROM water_records WHERE user_id = ? AND external_id = ?')) {
+      return state.waterRecords.filter(
+        (r) => r.user_id === Number(params[0]) && r.external_id === params[1]
+      );
+    }
+    if (normalized.startsWith('DELETE FROM water_records WHERE id = ?')) {
+      const before = state.waterRecords.length;
+      state.waterRecords = state.waterRecords.filter((r) => r.id !== Number(params[0]));
+      return { affectedRows: before - state.waterRecords.length };
+    }
+
+    // DAILY SUMMARIES
+    if (normalized.startsWith('INSERT INTO daily_summaries')) {
+      const userId = Number(params[0]);
+      const date = normalizeSqlDate(params[1]);
+      const amount = Number(params[2]);
+      const key = `${userId}:${date}`;
+      const existing = state.dailySummaries.get(key) ?? {
+        user_id: userId,
+        consumed_date: date,
+        total_ml: 0,
+        records_count: 0,
+      };
+      existing.total_ml += amount;
+      existing.records_count += 1;
+      state.dailySummaries.set(key, existing);
+      return { affectedRows: 1 };
+    }
+    if (normalized.startsWith('UPDATE daily_summaries SET total_ml = GREATEST')) {
+      const amount = Number(params[0]);
+      const userId = Number(params[1]);
+      const date = normalizeSqlDate(params[2]);
+      const key = `${userId}:${date}`;
+      const existing = state.dailySummaries.get(key);
+      if (existing) {
+        existing.total_ml = Math.max(0, existing.total_ml - amount);
+        existing.records_count = Math.max(0, existing.records_count - 1);
+      }
+      return { affectedRows: existing ? 1 : 0 };
+    }
+    if (normalized.startsWith('DELETE FROM daily_summaries WHERE user_id = ? AND consumed_date = ? AND records_count = 0')) {
+      const key = `${Number(params[0])}:${normalizeSqlDate(params[1])}`;
+      const existing = state.dailySummaries.get(key);
+      if (existing && existing.records_count === 0) state.dailySummaries.delete(key);
+      return { affectedRows: 1 };
+    }
+    if (normalized.startsWith('SELECT consumed_date, total_ml FROM daily_summaries WHERE user_id = ?')) {
+      return [...state.dailySummaries.values()]
+        .filter((s) => s.user_id === Number(params[0]))
+        .sort((a, b) => a.consumed_date.localeCompare(b.consumed_date));
+    }
+    if (normalized.startsWith('SELECT consumed_date, total_ml, records_count FROM daily_summaries WHERE user_id = ?')) {
+      return [...state.dailySummaries.values()].filter(
+        (s) =>
+          s.user_id === Number(params[0]) &&
+          s.consumed_date >= params[1] &&
+          s.consumed_date <= params[2]
+      );
+    }
+
+    throw new Error(`Unhandled SQL in test mock: ${normalized}`);
+  }
+
+  return {
+    state,
+    query,
+    async withTransaction(work) {
+      return work({ query });
+    },
+    async ping() {
+      return true;
+    },
+    async close() {},
+  };
+}
+
+async function startTestServer(configOverrides = {}) {
+  const db = createInMemoryDb();
+  const config = loadConfig({
+    JWT_SECRET: 'test-jwt-secret-key-with-at-least-32-chars',
+    IOT_RATE_LIMIT_MAX_REQUESTS: '1000',
+    RATE_LIMIT_MAX_REQUESTS: '1000',
+    ...configOverrides,
+  });
+  const { app, streamManager } = createApp({ db, config });
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  return {
+    db,
+    baseUrl,
+    async stop() {
+      streamManager.closeAll();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+test('Fluxo completo BEBA+ Fase 2: Auth, Pareamento NFC, IoT ESP32, SSE, Calendário, Streak e Desfazer', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Healthcheck
+    const healthRes = await fetch(`${srv.baseUrl}/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.database, 'connected');
+
+    // 2. Cadastro de usuário com tag NFC
+    const regRes = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Gustavo Pires',
+        email: 'gustavo@bebamais.app',
+        password: 'password123',
+        nfcTagUid: 'NFC-TAG-999',
+        dailyGoalMl: 1000,
+        defaultCupMl: 250,
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const { token, user } = await regRes.json();
+    assert.ok(token);
+    assert.equal(user.nfcTagUid, 'NFC-TAG-999');
+
+    // 3. Pareamento com bebedouro BEBA-B700
+    const pairRes = await fetch(`${srv.baseUrl}/api/v1/devices/pair`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ code: 'BEBA-B700' }),
+    });
+    assert.equal(pairRes.status, 201);
+    const paired = await pairRes.json();
+    assert.equal(paired.device.code, 'BEBA-B700');
+
+    // 4. Conectar canal SSE (RNF02 < 5s) antes do hardware dispensar água
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${srv.baseUrl}/api/v1/stream?token=${encodeURIComponent(token)}`, {
+      signal: sseController.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+
+    // Lê evento inicial "connected"
+    const initialChunk = await reader.read();
+    assert.match(decoder.decode(initialChunk.value), /event: connected/);
+
+    // 5. ESP32 identifica tag NFC e envia 600ml (RF01 + RF02)
+    const idCheck = await fetch(`${srv.baseUrl}/api/v1/iot/identify/NFC-TAG-999`, {
+      headers: {
+        'X-Device-Code': 'BEBA-B700',
+        'X-Device-Key': 'dev-fountain-secret-b700',
+      },
+    });
+    assert.equal(idCheck.status, 200);
+
+    const startedAt = Date.now();
+    const dispenseRes = await fetch(`${srv.baseUrl}/api/v1/iot/dispense`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Device-Code': 'BEBA-B700',
+        'X-Device-Key': 'dev-fountain-secret-b700',
+      },
+      body: JSON.stringify({
+        nfcTagUid: 'NFC-TAG-999',
+        amountMl: 600,
+        idempotencyKey: 'pkt-b700-001',
+      }),
+    });
+    assert.equal(dispenseRes.status, 201);
+    const dispenseBody = await dispenseRes.json();
+    assert.equal(dispenseBody.progress.consumedMl, 600);
+    assert.equal(dispenseBody.progress.goalMet, false);
+
+    // Verifica que o SSE entregou em tempo real (< 5s, RNF02)
+    const sseEventChunk = await reader.read();
+    const elapsedMs = Date.now() - startedAt;
+    const sseText = decoder.decode(sseEventChunk.value);
+    assert.match(sseText, /event: water\.recorded/);
+    assert.match(sseText, /"amount":600/);
+    assert.ok(elapsedMs < 5000, `Latência SSE excedeu 5s: ${elapsedMs}ms`);
+    sseController.abort();
+
+    // 6. Retentativa do ESP32 com mesma idempotencyKey não duplica registro (RNF03)
+    const retryRes = await fetch(`${srv.baseUrl}/api/v1/iot/dispense`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Device-Code': 'BEBA-B700',
+        'X-Device-Key': 'dev-fountain-secret-b700',
+      },
+      body: JSON.stringify({
+        nfcTagUid: 'NFC-TAG-999',
+        amountMl: 600,
+        idempotencyKey: 'pkt-b700-001',
+      }),
+    });
+    assert.equal(retryRes.status, 200);
+    const retryBody = await retryRes.json();
+    assert.equal(retryBody.deduplicated, true);
+    assert.equal(retryBody.progress.consumedMl, 600);
+
+    // 7. Ingestão em lote (RNF03) completa a meta diária de 1000ml
+    const batchRes = await fetch(`${srv.baseUrl}/api/v1/iot/dispense/batch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Device-Code': 'BEBA-B700',
+        'X-Device-Key': 'dev-fountain-secret-b700',
+      },
+      body: JSON.stringify({
+        events: [
+          { nfcTagUid: 'NFC-TAG-999', amountMl: 600, idempotencyKey: 'pkt-b700-001' }, // duplicado
+          { nfcTagUid: 'NFC-TAG-999', amountMl: 450, idempotencyKey: 'pkt-b700-002' }, // novo
+        ],
+      }),
+    });
+    assert.equal(batchRes.status, 201);
+    const batchBody = await batchRes.json();
+    assert.equal(batchBody.insertedCount, 1);
+    assert.equal(batchBody.deduplicatedCount, 1);
+
+    // 8. Dashboard (RF03 + RF05)
+    const dashRes = await fetch(`${srv.baseUrl}/api/v1/water/dashboard`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(dashRes.status, 200);
+    const dash = await dashRes.json();
+    assert.equal(dash.today.consumedMl, 1050);
+    assert.equal(dash.today.goalMet, true);
+    assert.equal(dash.streak.current, 1);
+    assert.equal(dash.devices.length, 1);
+
+    // 9. Calendário (RF04)
+    const today = dateKeyInTimezone(new Date(), 'America/Sao_Paulo');
+    const [yearStr, monthStr] = today.split('-');
+    const calRes = await fetch(
+      `${srv.baseUrl}/api/v1/water/calendar?year=${Number(yearStr)}&month=${Number(monthStr)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    assert.equal(calRes.status, 200);
+    const cal = await calRes.json();
+    const todayEntry = cal.days.find((d) => d.date === today);
+    assert.equal(todayEntry.totalMl, 1050);
+    assert.equal(todayEntry.goalMet, true);
+
+    // 10. Desfazer último registro reduz o consumo abaixo da meta e recalcula streak
+    const undoRes = await fetch(`${srv.baseUrl}/api/v1/water/records/last`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(undoRes.status, 200);
+    const undoBody = await undoRes.json();
+    assert.equal(undoBody.progress.consumedMl, 600);
+    assert.equal(undoBody.progress.goalMet, false);
+    assert.equal(undoBody.progress.currentStreak, 0);
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('Segurança RNF01: rejeita dispositivo inválido e exige HTTPS quando ENFORCE_HTTPS=true', async () => {
+  const srv = await startTestServer({ ENFORCE_HTTPS: 'true', TRUST_PROXY: 'true' });
+  try {
+    // HTTP puro deve retornar 426 HTTPS_REQUIRED
+    const insecureRes = await fetch(`${srv.baseUrl}/health`);
+    assert.equal(insecureRes.status, 426);
+
+    // Com X-Forwarded-Proto: https é aceito
+    const secureHealth = await fetch(`${srv.baseUrl}/health`, {
+      headers: { 'X-Forwarded-Proto': 'https' },
+    });
+    assert.equal(secureHealth.status, 200);
+
+    // Dispositivo com chave incorreta é rejeitado (401)
+    const badDevice = await fetch(`${srv.baseUrl}/api/v1/iot/dispense`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-Proto': 'https',
+        'X-Device-Code': 'BEBA-B700',
+        'X-Device-Key': 'chave-errada',
+      },
+      body: JSON.stringify({ nfcTagUid: 'NFC-TAG-999', amountMl: 250 }),
+    });
+    assert.equal(badDevice.status, 401);
+  } finally {
+    await srv.stop();
+  }
+});
