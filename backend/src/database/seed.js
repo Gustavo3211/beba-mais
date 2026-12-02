@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../config/env.js';
 import { hashDeviceKey } from '../utils/crypto.js';
-import { dateKeyInTimezone } from '../utils/dates.js';
+import { dateKeyInTimezone, shiftDateKey } from '../utils/dates.js';
 import { createDatabasePool } from './pool.js';
 
 const DEV_USERS = [
@@ -148,8 +148,28 @@ export async function runSeed(config = loadConfig()) {
       );
     }
 
+    // 1 Competição de exemplo: Semana da Hidratação UNIFACISA
+    const existingComps = await db.query(
+      'SELECT id FROM competitions WHERE group_id = ? LIMIT 1',
+      [groupId]
+    );
+    if (existingComps.length === 0) {
+      const endDate = shiftDateKey(todayKey, 6);
+      const compRes = await db.query(
+        `INSERT INTO competitions (title, creator_id, group_id, start_date, end_date, status)
+         VALUES (?, ?, ?, ?, ?, 'active')`,
+        ['Semana da Hidratação UNIFACISA', henriqueId, groupId, todayKey, endDate]
+      );
+      for (const uid of userIds) {
+        await db.query(
+          'INSERT IGNORE INTO competition_participants (competition_id, user_id) VALUES (?, ?)',
+          [compRes.insertId, uid]
+        );
+      }
+    }
+
     console.log(
-      '[db:seed] 5 usuários fake (senha: beba1234), garrafas, follows, grupo UNIFACISA-2026 e BEBA-B700 inseridos.'
+      '[db:seed] 5 usuários fake (senha: beba1234), garrafas, follows, grupo UNIFACISA-2026, competição e BEBA-B700 inseridos.'
     );
   } finally {
     await db.close();

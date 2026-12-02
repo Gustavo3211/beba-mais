@@ -11,6 +11,7 @@ import { SettingsModal } from './src/components/SettingsModal';
 import { OfflineBanner } from './src/components/StateViews';
 import { Toast, ToastState } from './src/components/Toast';
 import { useBottles } from './src/hooks/useBottles';
+import { useCompetitions } from './src/hooks/useCompetitions';
 import { useReminders } from './src/hooks/useReminders';
 import { getStreakWithFreeze, numberFormat } from './src/logic';
 import {
@@ -23,6 +24,7 @@ import { AchievementsScreen } from './src/screens/AchievementsScreen';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { BottlesModal } from './src/screens/BottlesModal';
 import { CalendarScreen } from './src/screens/CalendarScreen';
+import { CompetitionModal } from './src/screens/CompetitionModal';
 import { DispenserSimulatorModal } from './src/screens/DispenserSimulatorModal';
 import { HomeScreen, SocialHighlight } from './src/screens/HomeScreen';
 import { PhoneTapModal } from './src/screens/PhoneTapModal';
@@ -54,6 +56,10 @@ function AppShell() {
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
+  const [compModalOpen, setCompModalOpen] = useState(false);
+  const [compId, setCompId] = useState<number | null>(null);
+  const [compCreateMode, setCompCreateMode] = useState(false);
+  const [compPresetGroupId, setCompPresetGroupId] = useState<number | null>(null);
   const [socialHighlight, setSocialHighlight] = useState<SocialHighlight | null>(null);
   const [toast, setToast] = useState<ToastState>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -111,6 +117,12 @@ function AppShell() {
     loading: remindersLoading,
     updateReminders,
   } = useReminders(token, state);
+
+  const {
+    competitions,
+    loading: competitionsLoading,
+    refresh: refreshCompetitions,
+  } = useCompetitions(token);
 
   const simulatorEnabled =
     __DEV__ || process.env.EXPO_PUBLIC_ENABLE_SIMULATOR === 'true';
@@ -288,7 +300,20 @@ function AppShell() {
                 state={state}
                 token={token}
                 user={user}
+                competitions={competitions}
+                competitionsLoading={competitionsLoading}
                 onOpenAuth={openAuth}
+                onOpenCompetition={(id) => {
+                  setCompId(id);
+                  setCompCreateMode(false);
+                  setCompModalOpen(true);
+                }}
+                onOpenCreateCompetition={(presetGroupId) => {
+                  setCompId(null);
+                  setCompCreateMode(true);
+                  setCompPresetGroupId(presetGroupId ?? null);
+                  setCompModalOpen(true);
+                }}
                 onToast={showToast}
               />
             ) : null}
@@ -384,6 +409,17 @@ function AppShell() {
         visible={achievementsOpen}
         token={token}
         onClose={() => setAchievementsOpen(false)}
+      />
+      <CompetitionModal
+        visible={compModalOpen}
+        token={token}
+        myUserId={user?.id ?? null}
+        competitionId={compId}
+        createMode={compCreateMode}
+        presetGroupId={compPresetGroupId}
+        onClose={() => setCompModalOpen(false)}
+        onSaved={refreshCompetitions}
+        onToast={showToast}
       />
     </View>
   );

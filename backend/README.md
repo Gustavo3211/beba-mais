@@ -92,10 +92,33 @@ npm test
 - `GET /api/v1/water/dashboard` — Resumo do dia, streak, registros, metas e dispositivos
 - `GET /api/v1/water/calendar?year=2026&month=12` — Dias do mês com `goalMet`
 - `GET /api/v1/water/stats?year=2026` — Estatísticas anuais
-- `GET /api/v1/water/records` | `POST /api/v1/water/records` | `DELETE /api/v1/water/records/last` | `DELETE /api/v1/water/records/:id`
+- `GET /api/v1/water/records` | `POST /api/v1/water/records` | `POST /api/v1/water/records/sync` | `PATCH /api/v1/water/records/:id` | `DELETE /api/v1/water/records/last` | `DELETE /api/v1/water/records/:id`
+- `GET /api/v1/bottles` | `POST /api/v1/bottles` | `PATCH /api/v1/bottles/:id` | `DELETE /api/v1/bottles/:id`
+- `POST /api/v1/dispensers/fill` — Contrato para ESP32 + PN532 e simulador (`x-device-key`, `{ dispenserId, tagUid, ml, eventId? }`, `ml` 1–2000, `404` se tag desconhecida)
+- `GET /api/v1/social/*` | `GET /api/v1/groups/*` | `GET /api/v1/competitions/*`
+- `GET /api/v1/reminders` | `PUT /api/v1/reminders` | `POST /api/v1/push-tokens`
 - `GET /api/v1/devices` | `POST /api/v1/devices/pair` | `DELETE /api/v1/devices/:code`
 - `GET /api/v1/settings` | `PUT /api/v1/settings`
 - `GET /api/v1/stream` — Stream SSE para atualizações em tempo real
+
+### Contrato ESP32 + PN532 (`/api/v1/dispensers/fill`)
+
+```http
+POST /api/v1/dispensers/fill HTTP/1.1
+Content-Type: application/json
+x-device-key: dev-fountain-secret-b700
+
+{
+  "dispenserId": "BEBA-B700",
+  "tagUid": "NFC-USER-001",
+  "ml": 480,
+  "eventId": "BEBA-B700-1733150400-001"
+}
+```
+
+> **Nota:** Garrafas de metal precisam de **tag NFC anti-metal** (camada de ferrite) para leitura confiável pelo leitor PN532 e smartphones.
+
+Para testar sem hardware: `node scripts/simulate-dispenser.js NFC-USER-001 480`.
 
 ### Exemplo de requisição do ESP32 (`RF01` + `RF02`)
 

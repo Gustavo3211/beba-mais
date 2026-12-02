@@ -1,47 +1,80 @@
 # BEBA+ 💧
 
-App de hidratação que acompanha quanto de água você bebeu no dia.
+App de hidratação com sincronização em tempo real, garrafas com tag NFC, lembretes personalizáveis e recursos sociais (amigos, grupos e competições).
 
 ## Funcionalidades
 
-- **Registrar água** — adicione copos e garrafas com um toque
-- **Meta diária** — defina sua meta e veja o progresso em tempo real
-- **Streak e calendário** — histórico de dias e sequências de constância
-- **Perfil e estatísticas** — médias, recordes e evolução
-- **Conexão com o bebedouro** — pareie o bebedouro pelo **NFC**
-- **Lembretes inteligentes** — avisos baseados no seu ritmo e hábitos reais
-- **Feedbacks sonoros e visuais** — comemoração ao bater a meta
+- **Registrar água** — copos rápidos, toque no celular (NFC da garrafa) e edição/exclusão no histórico
+- **Meta diária & Streak** — progresso em tempo real, histórico em calendário e **1 congelamento por semana**
+- **Conta opcional e Sync Offline-First** — funciona sem login no aparelho (`AsyncStorage`); ao criar/entrar na conta (JWT no `expo-secure-store`), envia registros locais uma única vez com idempotência e mantém fila offline + SSE
+- **Garrafas NFC (Mock / Real)** — cadastro múltiplo de garrafas, modo toque (`Cheia`, `1/2`, `1/4` ou livre) e **Simulador de bebedouro** em `__DEV__`
+- **Social** — código de amigo único, seguidores diretos, bloqueios, tapinha 💧 diário, grupos com meta coletiva, conquistas e competições com placar congelado ao encerrar
+- **Lembretes inteligentes** — regras automáticas editáveis, lembretes personalizados, horário de silêncio (`22:00–07:00`), teto diário (`6/dia`), backoff após `3` avisos ignorados, ações rápidas (`+250 ml` / `+500 ml`) e push remoto via Expo
 
-## 🔔 Sistema de Notificações
+## Rodando em modo Mock (desenvolvimento)
 
-O app utiliza o `expo-notifications` com uma lógica reativa e inteligente de agendamento local, recalculada a cada gole registrado ou mudança de estado.
+### 1. Subir o banco MySQL e o backend
 
-### 📋 Mapeamento das Notificações Locais
+```bash
+cd backend
+cp .env.example .env
+npm install
+docker compose up -d   # ou podman / MySQL local
+npm run db:migrate
+npm run db:seed        # cria 5 usuários fake (senha: beba1234), grupo UNIFACISA-2026 e competição
+npm run dev
+```
 
-| ID | Tipo | Gatilho / Condição | Título | Mensagem | Temporização |
-|---|---|---|---|---|---|
-| `idle` | **Lembrete de Inatividade** | 2 horas sem registrar água | `Faz 2 horas 💧` | `Último gole às {HH:mm}. Bora reaprontar?` | Agendado para `último gole + 2h` (ou +15s se já passou) |
-| `critical` | **Alerta Crítico** | 5 horas sem registrar água | `Caramba! 😳` | `Faz 5 horas desde o último gole ({HH:mm}). Tá tudo bem?` *(imediato)* ou `Faz 5 horas desde o último gole. Seu corpo tá pedindo água.` *(agendado)* | Agendado para `último gole + 5h` (ou +15s se já passou) |
-| `habit` | **Horário Costumeiro (Hábito)** | Horários frequentes nos últimos 30 dias (≥ 2 registros) | `Hora do copo de sempre` | `Geralmente você bebe água por volta das {HH}h. Bora manter o hábito?` | Agendado para o próximo horário habitual não preenchido |
-| `muted` | **Aviso de Pausa / Silêncio** | 7 dias sem abrir o app | `Vamos dar uma pausa?` | `Você está 7 dias sem abrir o BEBA+. A gente para de avisar até você voltar.` | Agendado para `última visita + 7 dias` |
+API disponível em `http://localhost:3333`.
 
-### ⚙️ Regras e Inteligência do Agendamento
-
-- **Reagendamento Reativo (`syncNotifications`)**: Sempre que o usuário adiciona um copo, desfaz um registro ou abre o aplicativo, a fila antiga é cancelada e novas notificações são calculadas para o momento certo.
-- **Filtro Anti-Spam (Gap Mínimo de 45 min)**: Notificações muito próximas entre si são filtradas (`MIN_GAP_MS = 45min`), mantendo sempre a primeira programada para não sobrecarregar o usuário.
-- **Silenciamento por Inatividade**: Se a pessoa ficar 7 dias sem abrir o app (`MUTED_DAYS = 7`), nenhuma nova notificação é enviada até que o app seja reaberto.
-- **Canal Android Dedicado**: Configurado via canal `lembretes` (*"Lembretes de hidratação"*), prioridade alta (`HIGH`), vibração personalizada e LED turquesa (`#5eead4`).
-
-### 📱 Feedbacks In-App
-
-- **Celebração da Meta**: Animação de pulso e flash na tela acompanhados pelo áudio `goal_complete.wav` ao atingir 100% da meta do dia.
-- **Toasts Flutuantes**: Avisos instantâneos na interface ao registrar água (`+X ml`), atualizar configurações de meta ou ao compartilhar estatísticas.
-
-## Rodando
+### 2. Rodar o app Expo (NFC em modo `mock`)
 
 ```bash
 npm install
-npm start
+EXPO_PUBLIC_NFC_MODE=mock npm start
 ```
 
-> Front-end em construção — as telas e a identidade visual estão prontas, a integração com o hardware vem depois.
+- Por padrão `EXPO_PUBLIC_NFC_MODE=mock` já está ativo (compatível com **Expo Go** e **Web**).
+- Para forçar a URL da API em dispositivo físico, defina `EXPO_PUBLIC_API_URL=http://<IP-DA-MAQUINA>:3333`.
+- Para abrir o simulador de bebedouro em builds não-dev, defina `EXPO_PUBLIC_ENABLE_SIMULATOR=true`.
+
+### 3. Simular abastecimento de bebedouro via CLI
+
+Com uma garrafa cadastrada (ex.: `NFC-USER-001` do seed):
+
+```bash
+cd backend
+node scripts/simulate-dispenser.js NFC-USER-001 480
+```
+
+O evento chega na Home do app logado em tempo real via SSE com o ícone da garrafa e o toast `"Térmica Preta: +480 ml"`.
+
+## Contrato do Hardware (ESP32 + PN532)
+
+O firmware do bebedouro deve enviar `POST /api/v1/dispensers/fill` quando finalizar a dispensação:
+
+```http
+POST /api/v1/dispensers/fill HTTP/1.1
+Content-Type: application/json
+x-device-key: dev-fountain-secret-b700
+
+{
+  "dispenserId": "BEBA-B700",
+  "tagUid": "NFC-USER-001",
+  "ml": 480,
+  "eventId": "BEBA-B700-1733150400-001"
+}
+```
+
+- **`x-device-key`**: chave compartilhada configurada em `DISPENSER_DEVICE_KEY` (ou chave ativa da tabela `fountains`).
+- **`ml`**: inteiro obrigatório entre `1` e `2000` (fora desse intervalo retorna `400`).
+- **`tagUid`**: se não houver garrafa ativa com essa tag, retorna `404`.
+- **`eventId`** (opcional, recomendado): chave de idempotência para evitar duplicidade em retentativas de rede (`200` com `deduplicated: true` na repetição, `201` na criação).
+- **Nota física de NFC**: garrafas térmicas/de metal exigem **tag NFC anti-metal** (com camada de ferrite), pois etiquetas comuns sofrem interferência e não são lidas pelo PN532 nem pelo celular.
+
+## Testes e Checagens
+
+```bash
+npm run typecheck
+cd backend && npm test
+```

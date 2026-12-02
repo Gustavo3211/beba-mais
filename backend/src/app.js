@@ -13,6 +13,7 @@ import { createHttpsMiddleware } from './middlewares/httpsRedirect.js';
 import { createStreamManager } from './realtime/streamManager.js';
 import { createAuthRoutes } from './routes/authRoutes.js';
 import { createBottleRoutes } from './routes/bottleRoutes.js';
+import { createCompetitionRoutes } from './routes/competitionRoutes.js';
 import { createDeviceRoutes } from './routes/deviceRoutes.js';
 import { createDispenserRoutes } from './routes/dispenserRoutes.js';
 import { createGroupRoutes } from './routes/groupRoutes.js';
@@ -25,6 +26,7 @@ import { createStreamRoutes } from './routes/streamRoutes.js';
 import { createWaterRoutes } from './routes/waterRoutes.js';
 import { createAuthService } from './services/authService.js';
 import { createBottleService } from './services/bottleService.js';
+import { createCompetitionService } from './services/competitionService.js';
 import { createDeviceService } from './services/deviceService.js';
 import { createGroupService } from './services/groupService.js';
 import { createPushService } from './services/pushService.js';
@@ -80,6 +82,7 @@ export function createApp({ db, config, streamManager = createStreamManager() })
   const pushService = createPushService(db);
   const socialService = createSocialService(db, pushService);
   const groupService = createGroupService(db, pushService);
+  const competitionService = createCompetitionService(db, pushService);
   const waterService = createWaterService(db, streamManager);
   const deviceService = createDeviceService(db);
 
@@ -112,6 +115,7 @@ export function createApp({ db, config, streamManager = createStreamManager() })
   app.use('/api/v1/push-tokens', standardLimiter, createPushRoutes(pushService, requireUserAuth));
   app.use('/api/v1/social', standardLimiter, createSocialRoutes(socialService, requireUserAuth));
   app.use('/api/v1/groups', standardLimiter, createGroupRoutes(groupService, requireUserAuth));
+  app.use('/api/v1/competitions', standardLimiter, createCompetitionRoutes(competitionService, requireUserAuth));
   app.use('/api/v1/settings', standardLimiter, createSettingsRoutes(authService, streamManager, requireUserAuth));
   app.use('/api/v1/stream', createStreamRoutes(streamManager, requireUserAuth));
 
