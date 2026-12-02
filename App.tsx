@@ -10,8 +10,14 @@ import { SettingsModal } from './src/components/SettingsModal';
 import { OfflineBanner } from './src/components/StateViews';
 import { Toast, ToastState } from './src/components/Toast';
 import { useBottles } from './src/hooks/useBottles';
+import { useReminders } from './src/hooks/useReminders';
 import { numberFormat } from './src/logic';
-import { configureNotifications, syncNotifications } from './src/notifications';
+import {
+  configureNotifications,
+  registerQuickActionListeners,
+  resetIgnoredStreak,
+  syncNotifications,
+} from './src/notifications';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { BottlesModal } from './src/screens/BottlesModal';
 import { CalendarScreen } from './src/screens/CalendarScreen';
@@ -20,6 +26,7 @@ import { HomeScreen } from './src/screens/HomeScreen';
 import { PhoneTapModal } from './src/screens/PhoneTapModal';
 import { PrivacyScreen } from './src/screens/PrivacyScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
+import { RemindersScreen } from './src/screens/RemindersScreen';
 import { useWaterStore } from './src/store';
 import { colors } from './src/theme';
 import { Bottle, Settings, WaterRecord } from './src/types';
@@ -42,6 +49,7 @@ function AppShell() {
   const [pendingTagForBottle, setPendingTagForBottle] = useState<string | null>(null);
   const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const slideX = useRef(new Animated.Value(0)).current;
@@ -91,6 +99,12 @@ function AppShell() {
     deleteBottle,
   } = useBottles(token);
 
+  const {
+    reminders,
+    loading: remindersLoading,
+    updateReminders,
+  } = useReminders(token, state);
+
   const simulatorEnabled =
     __DEV__ || process.env.EXPO_PUBLIC_ENABLE_SIMULATOR === 'true';
 
@@ -105,8 +119,16 @@ function AppShell() {
   }, [state, touch]);
 
   useEffect(() => {
-    if (state) syncNotifications(state);
-  }, [state]);
+    const unsub = registerQuickActionListeners((ml) => {
+      addWater(ml);
+      showToast(`+${numberFormat(ml)} ml`);
+    });
+    return unsub;
+  }, [addWater, showToast]);
+
+  useEffect(() => {
+    if (state) syncNotifications(state, reminders);
+  }, [state, reminders]);
 
   const changeTab = useCallback(
     (next: Tab) => {
@@ -166,11 +188,13 @@ function AppShell() {
   }
 
   const handleAdd = (amount: number) => {
+    resetIgnoredStreak().catch(() => {});
     addWater(amount);
     showToast(`+${numberFormat(amount)} ml`);
   };
 
   const handlePhoneTapLog = (amountMl: number, bottle: Bottle) => {
+    resetIgnoredStreak().catch(() => {});
     addWater(amountMl, {
       source: 'phone_tap',
       bottleId: bottle.id,
@@ -247,7 +271,7 @@ function AppShell() {
                   setPendingTagForBottle(null);
                   setBottlesOpen(true);
                 }}
-                onOpenReminders={() => showToast('Lembretes disponíveis na próxima etapa.')}
+                onOpenReminders={() => setRemindersOpen(true)}
                 onOpenAchievements={() => showToast('Conquistas disponíveis na próxima etapa.')}
                 onOpenSimulator={simulatorEnabled ? () => setSimulatorOpen(true) : undefined}
               />
@@ -308,6 +332,14 @@ function AppShell() {
         user={user}
         onClose={() => setPrivacyOpen(false)}
         onUpdatePrivacy={(privacy) => updateProfile({ privacy })}
+        onToast={showToast}
+      />
+      <RemindersScreen
+        visible={remindersOpen}
+        loading={remindersLoading}
+        reminders={reminders}
+        onUpdate={updateReminders}
+        onClose={() => setRemindersOpen(false)}
         onToast={showToast}
       />
     </View>

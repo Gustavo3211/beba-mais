@@ -90,6 +90,42 @@ export type OfflineQueueItem =
       payload: Settings;
     };
 
+export type AutomaticRuleId = 'idle' | 'critical' | 'habit' | 'muted';
+
+export type AutomaticRuleConfig = {
+  enabled: boolean;
+  value: number;
+  title: string;
+  body: string;
+};
+
+export type CustomReminder = {
+  id: string;
+  title: string;
+  message: string;
+  hour: number;
+  minute: number;
+  days: number[];
+  enabled: boolean;
+};
+
+export type SocialPushSettings = {
+  tap: boolean;
+  groupInvite: boolean;
+  competition: boolean;
+  weeklySummary: boolean;
+};
+
+export type ReminderSettings = {
+  quietStart: string;
+  quietEnd: string;
+  dailyCap: number;
+  automatic: Record<AutomaticRuleId, AutomaticRuleConfig>;
+  custom: CustomReminder[];
+  socialPush: SocialPushSettings;
+  updatedAt: string;
+};
+
 export type AppState = {
   records: WaterRecord[];
   settings: Settings;

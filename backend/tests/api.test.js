@@ -22,6 +22,9 @@ function createInMemoryDb() {
     passwordResets: [],
     blocks: [],
     bottles: [],
+    userReminders: new Map(),
+    pushTokens: [],
+    weeklyPushLogs: new Set(),
     fountains: [
       {
         id: 1,
@@ -241,6 +244,43 @@ function createInMemoryDb() {
       const before = state.bottles.length;
       state.bottles = state.bottles.filter((b) => !(b.id === Number(params[0]) && b.user_id === Number(params[1])));
       return { affectedRows: before - state.bottles.length };
+    }
+
+    // REMINDERS & PUSH TOKENS
+    if (normalized.startsWith('SELECT config_json, client_updated_at FROM user_reminders WHERE user_id = ?')) {
+      const row = state.userReminders.get(Number(params[0]));
+      return row ? [row] : [];
+    }
+    if (normalized.startsWith('SELECT config_json FROM user_reminders WHERE user_id = ?')) {
+      const row = state.userReminders.get(Number(params[0]));
+      return row ? [{ config_json: row.config_json }] : [];
+    }
+    if (normalized.startsWith('INSERT INTO user_reminders')) {
+      state.userReminders.set(Number(params[0]), {
+        user_id: Number(params[0]),
+        config_json: params[1],
+        client_updated_at: params[2],
+      });
+      return { affectedRows: 1 };
+    }
+    if (normalized.startsWith('INSERT INTO push_tokens')) {
+      const existing = state.pushTokens.find((p) => p.expo_push_token === params[1]);
+      if (existing) {
+        existing.user_id = Number(params[0]);
+        existing.platform = params[2];
+      } else {
+        state.pushTokens.push({ user_id: Number(params[0]), expo_push_token: params[1], platform: params[2] });
+      }
+      return { affectedRows: 1 };
+    }
+    if (normalized.startsWith('DELETE FROM push_tokens WHERE user_id = ? AND expo_push_token = ?')) {
+      state.pushTokens = state.pushTokens.filter(
+        (p) => !(p.user_id === Number(params[0]) && p.expo_push_token === params[1])
+      );
+      return { affectedRows: 1 };
+    }
+    if (normalized.startsWith('SELECT expo_push_token FROM push_tokens WHERE user_id = ?')) {
+      return state.pushTokens.filter((p) => p.user_id === Number(params[0]));
     }
 
     // FOUNTAINS & DEVICES
@@ -850,6 +890,63 @@ test('Garrafas NFC + /api/v1/dispensers/fill + compatibilidade PATCH /me/nfc', a
     });
     assert.equal(fill2.status, 200);
     assert.equal((await fill2.json()).deduplicated, true);
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('Lembretes: sync LWW por updatedAt e registro de push token', async () => {
+  const srv = await startTestServer();
+  try {
+    const reg = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Bia', email: 'bia@bebamais.app', password: 'password123' }),
+    });
+    const { token } = await reg.json();
+
+    const newerConfig = {
+      quietStart: '22:00',
+      quietEnd: '07:00',
+      dailyCap: 6,
+      automatic: {
+        idle: { enabled: true, value: 2, title: 'Hora de hidratar', body: 'Beba um gole!' },
+        critical: { enabled: true, value: 5, title: 'Que tal um copo?', body: 'Faz 5h do último gole.' },
+        habit: { enabled: true, value: 2, title: 'Seu horário de sempre', body: 'Vamos manter o ritmo?' },
+        muted: { enabled: true, value: 7, title: 'Pausa', body: 'Voltamos quando você abrir.' },
+      },
+      custom: [
+        { id: 'c1', title: 'Pós-almoço', message: 'Um copo agora!', hour: 13, minute: 30, days: [1, 2, 3, 4, 5], enabled: true },
+      ],
+      socialPush: { tap: false, groupInvite: true, competition: false, weeklySummary: false },
+      updatedAt: '2026-12-02T15:00:00.000Z',
+    };
+
+    const put1 = await fetch(`${srv.baseUrl}/api/v1/reminders`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(newerConfig),
+    });
+    assert.equal(put1.status, 200);
+    assert.equal((await put1.json()).winner, 'client');
+
+    // Envio mais antigo não sobrescreve o mais recente
+    const olderConfig = { ...newerConfig, dailyCap: 3, updatedAt: '2026-12-02T14:00:00.000Z' };
+    const put2 = await fetch(`${srv.baseUrl}/api/v1/reminders`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(olderConfig),
+    });
+    const put2Body = await put2.json();
+    assert.equal(put2Body.winner, 'server');
+    assert.equal(put2Body.config.dailyCap, 6);
+
+    const pushRes = await fetch(`${srv.baseUrl}/api/v1/push-tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ token: 'ExponentPushToken[test-token-123]', platform: 'android' }),
+    });
+    assert.equal(pushRes.status, 200);
   } finally {
     await srv.stop();
   }
