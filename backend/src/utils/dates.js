@@ -40,6 +40,19 @@ export function shiftDateKey(key, deltaDays) {
   return `${utc.getUTCFullYear()}-${pad2(utc.getUTCMonth() + 1)}-${pad2(utc.getUTCDate())}`;
 }
 
+/**
+ * Retorna identificador da semana ISO (YYYY-Www) para controle de 1 congelamento/semana.
+ */
+export function isoWeekKey(dateKey) {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const dayNum = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((date - yearStart) / 86400000 + 1) / 7);
+  return `${date.getUTCFullYear()}-W${pad2(weekNo)}`;
+}
+
 export function daysInMonth(year, month) {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
@@ -84,6 +97,43 @@ export function computeCurrentStreak(dayTotalsMap, goalMl, todayDateKey) {
     cursor = shiftDateKey(cursor, -1);
   }
   return streak;
+}
+
+/**
+ * Calcula streak atual permitindo 1 dia de congelamento por semana ISO.
+ */
+export function computeStreakWithFreeze(dayTotalsMap, goalMl, todayDateKey) {
+  const currentWeek = isoWeekKey(todayDateKey);
+  let cursor = todayDateKey;
+  if ((dayTotalsMap.get(cursor) ?? 0) < goalMl) {
+    cursor = shiftDateKey(cursor, -1);
+  }
+
+  let streak = 0;
+  const usedFreezeWeeks = new Set();
+
+  for (let i = 0; i < 3660; i += 1) {
+    if ((dayTotalsMap.get(cursor) ?? 0) >= goalMl) {
+      streak += 1;
+      cursor = shiftDateKey(cursor, -1);
+      continue;
+    }
+
+    const week = isoWeekKey(cursor);
+    const prevDay = shiftDateKey(cursor, -1);
+    if (!usedFreezeWeeks.has(week) && (dayTotalsMap.get(prevDay) ?? 0) >= goalMl) {
+      usedFreezeWeeks.add(week);
+      cursor = prevDay;
+      continue;
+    }
+    break;
+  }
+
+  return {
+    streak,
+    freezeUsedThisWeek: usedFreezeWeeks.has(currentWeek),
+    freezeAvailable: !usedFreezeWeeks.has(currentWeek),
+  };
 }
 
 /**

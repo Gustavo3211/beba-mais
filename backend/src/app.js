@@ -15,17 +15,21 @@ import { createAuthRoutes } from './routes/authRoutes.js';
 import { createBottleRoutes } from './routes/bottleRoutes.js';
 import { createDeviceRoutes } from './routes/deviceRoutes.js';
 import { createDispenserRoutes } from './routes/dispenserRoutes.js';
+import { createGroupRoutes } from './routes/groupRoutes.js';
 import { createIotRoutes } from './routes/iotRoutes.js';
 import { createPushRoutes } from './routes/pushRoutes.js';
 import { createReminderRoutes } from './routes/reminderRoutes.js';
 import { createSettingsRoutes } from './routes/settingsRoutes.js';
+import { createSocialRoutes } from './routes/socialRoutes.js';
 import { createStreamRoutes } from './routes/streamRoutes.js';
 import { createWaterRoutes } from './routes/waterRoutes.js';
 import { createAuthService } from './services/authService.js';
 import { createBottleService } from './services/bottleService.js';
 import { createDeviceService } from './services/deviceService.js';
+import { createGroupService } from './services/groupService.js';
 import { createPushService } from './services/pushService.js';
 import { createReminderService } from './services/reminderService.js';
+import { createSocialService } from './services/socialService.js';
 import { createWaterService } from './services/waterService.js';
 
 export function createApp({ db, config, streamManager = createStreamManager() }) {
@@ -74,6 +78,8 @@ export function createApp({ db, config, streamManager = createStreamManager() })
   const bottleService = createBottleService(db);
   const reminderService = createReminderService(db);
   const pushService = createPushService(db);
+  const socialService = createSocialService(db, pushService);
+  const groupService = createGroupService(db, pushService);
   const waterService = createWaterService(db, streamManager);
   const deviceService = createDeviceService(db);
 
@@ -104,6 +110,8 @@ export function createApp({ db, config, streamManager = createStreamManager() })
   app.use('/api/v1/devices', standardLimiter, createDeviceRoutes(deviceService, requireUserAuth));
   app.use('/api/v1/reminders', standardLimiter, createReminderRoutes(reminderService, requireUserAuth));
   app.use('/api/v1/push-tokens', standardLimiter, createPushRoutes(pushService, requireUserAuth));
+  app.use('/api/v1/social', standardLimiter, createSocialRoutes(socialService, requireUserAuth));
+  app.use('/api/v1/groups', standardLimiter, createGroupRoutes(groupService, requireUserAuth));
   app.use('/api/v1/settings', standardLimiter, createSettingsRoutes(authService, streamManager, requireUserAuth));
   app.use('/api/v1/stream', createStreamRoutes(streamManager, requireUserAuth));
 

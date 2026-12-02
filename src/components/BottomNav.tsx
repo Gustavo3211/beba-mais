@@ -2,10 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Animated, LayoutChangeEvent, StyleSheet, Text, View } from 'react-native';
 
 import { colors } from '../theme';
-import { CalendarIcon, HomeIcon, IconProps, UserIcon } from './Icons';
+import { CalendarIcon, HomeIcon, IconProps, UserIcon, UsersIcon } from './Icons';
 import { PressableScale } from './PressableScale';
 
-export type Tab = 'home' | 'calendar' | 'profile';
+export type Tab = 'home' | 'calendar' | 'social' | 'profile';
 
 type Item = {
   key: Tab;
@@ -16,6 +16,7 @@ type Item = {
 const ITEMS: Item[] = [
   { key: 'home', label: 'Início', Icon: HomeIcon },
   { key: 'calendar', label: 'Calendário', Icon: CalendarIcon },
+  { key: 'social', label: 'Social', Icon: UsersIcon },
   { key: 'profile', label: 'Perfil', Icon: UserIcon },
 ];
 

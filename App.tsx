@@ -11,13 +11,14 @@ import { OfflineBanner } from './src/components/StateViews';
 import { Toast, ToastState } from './src/components/Toast';
 import { useBottles } from './src/hooks/useBottles';
 import { useReminders } from './src/hooks/useReminders';
-import { numberFormat } from './src/logic';
+import { getStreakWithFreeze, numberFormat } from './src/logic';
 import {
   configureNotifications,
   registerQuickActionListeners,
   resetIgnoredStreak,
   syncNotifications,
 } from './src/notifications';
+import { AchievementsScreen } from './src/screens/AchievementsScreen';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { BottlesModal } from './src/screens/BottlesModal';
 import { CalendarScreen } from './src/screens/CalendarScreen';
@@ -27,6 +28,7 @@ import { PhoneTapModal } from './src/screens/PhoneTapModal';
 import { PrivacyScreen } from './src/screens/PrivacyScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { RemindersScreen } from './src/screens/RemindersScreen';
+import { SocialScreen } from './src/screens/SocialScreen';
 import { useWaterStore } from './src/store';
 import { colors } from './src/theme';
 import { Bottle, Settings, WaterRecord } from './src/types';
@@ -50,6 +52,7 @@ function AppShell() {
   const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
+  const [achievementsOpen, setAchievementsOpen] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const slideX = useRef(new Animated.Value(0)).current;
@@ -136,7 +139,7 @@ function AppShell() {
         scrollRef.current?.scrollTo({ y: 0, animated: true });
         return;
       }
-      const order: Record<Tab, number> = { home: 0, calendar: 1, profile: 2 };
+      const order: Record<Tab, number> = { home: 0, calendar: 1, social: 2, profile: 3 };
       const direction = order[next] > order[tab] ? 1 : -1;
       slideX.setValue(direction * 34);
       fade.setValue(0.35);
@@ -255,11 +258,21 @@ function AppShell() {
               />
             ) : null}
             {tab === 'calendar' ? <CalendarScreen state={state} /> : null}
+            {tab === 'social' ? (
+              <SocialScreen
+                state={state}
+                token={token}
+                user={user}
+                onOpenAuth={openAuth}
+                onToast={showToast}
+              />
+            ) : null}
             {tab === 'profile' ? (
               <ProfileScreen
                 state={state}
                 user={user}
                 bottleCount={bottles.length}
+                freezeAvailable={getStreakWithFreeze(state.records, state.settings.goal).freezeAvailable}
                 onToast={showToast}
                 onOpenAuth={openAuth}
                 onLogout={logout}
@@ -272,7 +285,7 @@ function AppShell() {
                   setBottlesOpen(true);
                 }}
                 onOpenReminders={() => setRemindersOpen(true)}
-                onOpenAchievements={() => showToast('Conquistas disponíveis na próxima etapa.')}
+                onOpenAchievements={() => setAchievementsOpen(true)}
                 onOpenSimulator={simulatorEnabled ? () => setSimulatorOpen(true) : undefined}
               />
             ) : null}
@@ -341,6 +354,11 @@ function AppShell() {
         onUpdate={updateReminders}
         onClose={() => setRemindersOpen(false)}
         onToast={showToast}
+      />
+      <AchievementsScreen
+        visible={achievementsOpen}
+        token={token}
+        onClose={() => setAchievementsOpen(false)}
       />
     </View>
   );

@@ -106,15 +106,57 @@ export function allDayTotals(records: WaterRecord[]): Map<string, number> {
 }
 
 export function getStreak(records: WaterRecord[], goal: number): number {
+  return getStreakWithFreeze(records, goal).streak;
+}
+
+function isoWeekKeyLocal(date: Date): string {
+  const utc = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const dayNum = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${pad2(weekNo)}`;
+}
+
+export function getStreakWithFreeze(
+  records: WaterRecord[],
+  goal: number
+): { streak: number; freezeAvailable: boolean; freezeUsedThisWeek: boolean } {
+  const totals = allDayTotals(records);
   const today = new Date();
-  let cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12);
-  if (dayTotal(records, dateKey(cursor)) < goal) cursor = shiftDate(cursor, -1);
-  let streak = 0;
-  while (dayTotal(records, dateKey(cursor)) >= goal) {
-    streak += 1;
+  const todayCursor = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12);
+  const currentWeek = isoWeekKeyLocal(todayCursor);
+
+  let cursor = todayCursor;
+  if ((totals.get(dateKey(cursor)) ?? 0) < goal) {
     cursor = shiftDate(cursor, -1);
   }
-  return streak;
+
+  let streak = 0;
+  const usedFreezeWeeks = new Set<string>();
+
+  for (let i = 0; i < 3660; i += 1) {
+    if ((totals.get(dateKey(cursor)) ?? 0) >= goal) {
+      streak += 1;
+      cursor = shiftDate(cursor, -1);
+      continue;
+    }
+
+    const week = isoWeekKeyLocal(cursor);
+    const prev = shiftDate(cursor, -1);
+    if (!usedFreezeWeeks.has(week) && (totals.get(dateKey(prev)) ?? 0) >= goal) {
+      usedFreezeWeeks.add(week);
+      cursor = prev;
+      continue;
+    }
+    break;
+  }
+
+  return {
+    streak,
+    freezeUsedThisWeek: usedFreezeWeeks.has(currentWeek),
+    freezeAvailable: !usedFreezeWeeks.has(currentWeek),
+  };
 }
 
 export function yearStats(records: WaterRecord[], goal: number) {

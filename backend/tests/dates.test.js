@@ -5,10 +5,12 @@ import { hashDeviceKey, verifyDeviceKey } from '../src/utils/crypto.js';
 import {
   computeBestYearStreak,
   computeCurrentStreak,
+  computeStreakWithFreeze,
   computeYearStats,
   dateKeyInTimezone,
   shiftDateKey,
 } from '../src/utils/dates.js';
+import { computeUncappedPercentage, rankEntriesByPercentage } from '../src/utils/rankings.js';
 
 test('computeCurrentStreak conta sequência atual até hoje ou ontem', () => {
   const totals = new Map([
@@ -66,4 +68,34 @@ test('verifyDeviceKey valida chave SHA-256 em tempo constante', () => {
   assert.equal(verifyDeviceKey('dev-fountain-secret-b700', hash), true);
   assert.equal(verifyDeviceKey('wrong-secret', hash), false);
   assert.equal(verifyDeviceKey('dev-fountain-secret-b700', 'invalid-hex'), false);
+});
+
+test('computeStreakWithFreeze permite 1 dia perdido por semana sem quebrar a sequência', () => {
+  // Semana ISO 2026-W49 (seg 2026-11-30 .. dom 2026-12-06)
+  const totals = new Map([
+    ['2026-11-30', 2000], // seg
+    ['2026-12-01', 200],  // ter (falhou -> congelamento usado!)
+    ['2026-12-02', 2100], // qua
+  ]);
+  const res = computeStreakWithFreeze(totals, 2000, '2026-12-02');
+  assert.equal(res.streak, 2);
+  assert.equal(res.freezeUsedThisWeek, true);
+  assert.equal(res.freezeAvailable, false);
+
+  // Segundo dia perdido na mesma semana quebra a sequência anterior
+  totals.set('2026-11-29', 2000);
+  totals.set('2026-11-30', 100);
+  const res2 = computeStreakWithFreeze(totals, 2000, '2026-12-02');
+  assert.equal(res2.streak, 1);
+});
+
+test('computeUncappedPercentage e rankEntriesByPercentage calculam ranking sem teto de 100%', () => {
+  assert.equal(computeUncappedPercentage(2500, 2000), 125);
+  const ranked = rankEntriesByPercentage([
+    { userId: 1, name: 'João', consumedMl: 2000, percentage: 100 },
+    { userId: 2, name: 'Maria', consumedMl: 2400, percentage: 120 },
+  ]);
+  assert.equal(ranked[0].userId, 2);
+  assert.equal(ranked[0].position, 1);
+  assert.equal(ranked[1].position, 2);
 });

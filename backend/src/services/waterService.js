@@ -2,6 +2,7 @@ import { createExternalRecordId } from '../utils/crypto.js';
 import {
   computeBestYearStreak,
   computeCurrentStreak,
+  computeStreakWithFreeze,
   computeYearStats,
   dateKeyInTimezone,
   daysInMonth,
@@ -339,7 +340,7 @@ export function createWaterService(db, streamManager) {
     ]);
 
     const consumedMl = totalsMap.get(todayKey) ?? 0;
-    const currentStreak = computeCurrentStreak(totalsMap, goalMl, todayKey);
+    const freezeInfo = computeStreakWithFreeze(totalsMap, goalMl, todayKey);
     const bestStreak = computeBestYearStreak(totalsMap, goalMl, currentYear, todayKey);
 
     return {
@@ -352,8 +353,10 @@ export function createWaterService(db, streamManager) {
         goalMet: consumedMl >= goalMl,
       },
       streak: {
-        current: currentStreak,
+        current: freezeInfo.streak,
         bestYear: bestStreak,
+        freezeAvailable: freezeInfo.freezeAvailable,
+        freezeUsedThisWeek: freezeInfo.freezeUsedThisWeek,
       },
       settings: {
         goal: goalMl,
