@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Easing, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { apiRequest } from './src/api/client';
 import { BottomNav, Tab } from './src/components/BottomNav';
 import { BrandDrop, NfcIcon } from './src/components/Icons';
 import { PressableScale } from './src/components/PressableScale';
@@ -23,7 +24,7 @@ import { AuthScreen } from './src/screens/AuthScreen';
 import { BottlesModal } from './src/screens/BottlesModal';
 import { CalendarScreen } from './src/screens/CalendarScreen';
 import { DispenserSimulatorModal } from './src/screens/DispenserSimulatorModal';
-import { HomeScreen } from './src/screens/HomeScreen';
+import { HomeScreen, SocialHighlight } from './src/screens/HomeScreen';
 import { PhoneTapModal } from './src/screens/PhoneTapModal';
 import { PrivacyScreen } from './src/screens/PrivacyScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
@@ -53,6 +54,7 @@ function AppShell() {
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
+  const [socialHighlight, setSocialHighlight] = useState<SocialHighlight | null>(null);
   const [toast, setToast] = useState<ToastState>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const slideX = useRef(new Animated.Value(0)).current;
@@ -77,6 +79,8 @@ function AppShell() {
     isOffline,
     pendingSyncCount,
     addWater,
+    editWater,
+    deleteWater,
     undoLast,
     updateSettings,
     touch,
@@ -132,6 +136,22 @@ function AppShell() {
   useEffect(() => {
     if (state) syncNotifications(state, reminders);
   }, [state, reminders]);
+
+  useEffect(() => {
+    if (!token) {
+      setSocialHighlight(null);
+      return;
+    }
+    let active = true;
+    apiRequest<{ highlight: SocialHighlight | null }>('/api/v1/social/home-highlight', { token })
+      .then((res) => {
+        if (active) setSocialHighlight(res.highlight ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [token, state?.records.length, state?.settings.goal]);
 
   const changeTab = useCallback(
     (next: Tab) => {
@@ -252,9 +272,14 @@ function AppShell() {
             {tab === 'home' ? (
               <HomeScreen
                 state={state}
+                socialHighlight={token ? socialHighlight : null}
                 onAdd={handleAdd}
                 onUndo={undoLast}
+                onEditRecord={editWater}
+                onDeleteRecord={deleteWater}
                 onOpenSettings={() => setSettingsOpen(true)}
+                onOpenSocial={() => changeTab('social')}
+                onOpenReminders={() => setRemindersOpen(true)}
               />
             ) : null}
             {tab === 'calendar' ? <CalendarScreen state={state} /> : null}

@@ -59,6 +59,11 @@ export function createSocialRoutes(socialService, requireUserAuth) {
     res.status(200).json(data);
   });
 
+  router.get('/home-highlight', async (req, res) => {
+    const highlight = await socialService.getHomeHighlight(req.user.id);
+    res.status(200).json({ highlight });
+  });
+
   router.post('/tap/:userId', async (req, res) => {
     const targetId = parsePositiveId(req.params.userId, 'Usuário');
     const result = await socialService.sendTap(req.user.id, targetId);

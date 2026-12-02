@@ -406,6 +406,125 @@ export function createSocialService(db, pushService = null) {
     }));
   }
 
+  async function getHomeHighlight(meId) {
+    const meRows = await db.query(
+      'SELECT id, name, daily_goal_ml, timezone, privacy_hide_from_rankings FROM users WHERE id = ? LIMIT 1',
+      [meId]
+    );
+    if (meRows.length === 0) return null;
+    const me = meRows[0];
+    const myDayKey = dateKeyInTimezone(new Date(), me.timezone || 'America/Sao_Paulo');
+    const mySumRows = await db.query(
+      'SELECT total_ml FROM daily_summaries WHERE user_id = ? AND consumed_date = ? LIMIT 1',
+      [meId, myDayKey]
+    );
+    const myMl = Number(mySumRows[0]?.total_ml ?? 0);
+
+    // 1. Tenta comparação positiva com quem eu sigo
+    const followedRows = await db.query(
+      `SELECT u.id, u.name, u.timezone
+       FROM follows f
+       INNER JOIN users u ON u.id = f.following_id
+       WHERE f.follower_id = ?
+         AND u.privacy_hide_from_rankings = 0
+         AND NOT EXISTS (
+           SELECT 1 FROM blocks b
+           WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+              OR (b.blocker_id = u.id AND b.blocked_id = ?)
+         )`,
+      [meId, meId, meId]
+    );
+
+    const friendsToday = [];
+    for (const friend of followedRows) {
+      const fKey = dateKeyInTimezone(new Date(), friend.timezone || 'America/Sao_Paulo');
+      const rows = await db.query(
+        'SELECT total_ml FROM daily_summaries WHERE user_id = ? AND consumed_date = ? LIMIT 1',
+        [friend.id, fKey]
+      );
+      friendsToday.push({
+        userId: Number(friend.id),
+        firstName: String(friend.name).split(/\s+/)[0],
+        ml: Number(rows[0]?.total_ml ?? 0),
+      });
+    }
+
+    const behindMe = friendsToday
+      .filter((f) => myMl > f.ml)
+      .sort((a, b) => b.ml - a.ml);
+    if (behindMe.length > 0 && myMl > 0) {
+      const target = behindMe[0];
+      const diff = myMl - target.ml;
+      return {
+        kind: 'ahead',
+        name: target.firstName,
+        text: `Você bebeu ${diff} ml a mais que ${target.firstName} hoje`,
+      };
+    }
+
+    const aheadOfMe = friendsToday
+      .filter((f) => f.ml > myMl)
+      .sort((a, b) => a.ml - b.ml);
+    if (aheadOfMe.length > 0) {
+      const target = aheadOfMe[0];
+      const diff = target.ml - myMl;
+      return {
+        kind: 'chase',
+        name: target.firstName,
+        text: `Faltam ${diff} ml para passar ${target.firstName}`,
+      };
+    }
+
+    // 2. Fallback: posição em grupo
+    if (!me.privacy_hide_from_rankings) {
+      const groupRows = await db.query(
+        `SELECT g.id, g.name
+         FROM group_members gm
+         INNER JOIN \`groups\` g ON g.id = gm.group_id
+         WHERE gm.user_id = ?
+         ORDER BY gm.joined_at DESC
+         LIMIT 1`,
+        [meId]
+      );
+      if (groupRows.length > 0) {
+        const group = groupRows[0];
+        const members = await db.query(
+          `SELECT u.id, u.name, u.daily_goal_ml, u.timezone
+           FROM group_members gm
+           INNER JOIN users u ON u.id = gm.user_id
+           WHERE gm.group_id = ? AND u.privacy_hide_from_rankings = 0`,
+          [group.id]
+        );
+        const entries = [];
+        for (const m of members) {
+          const mKey = dateKeyInTimezone(new Date(), m.timezone || 'America/Sao_Paulo');
+          const sRows = await db.query(
+            'SELECT total_ml FROM daily_summaries WHERE user_id = ? AND consumed_date = ? LIMIT 1',
+            [m.id, mKey]
+          );
+          const ml = Number(sRows[0]?.total_ml ?? 0);
+          entries.push({
+            userId: Number(m.id),
+            name: m.name,
+            consumedMl: ml,
+            percentage: computeUncappedPercentage(ml, Number(m.daily_goal_ml)),
+          });
+        }
+        const ranked = rankEntriesByPercentage(entries);
+        const mine = ranked.find((r) => r.userId === Number(meId));
+        if (mine) {
+          return {
+            kind: 'group',
+            name: group.name,
+            text: `Você está em ${mine.position}º lugar no ${group.name}`,
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
   return {
     searchUsers,
     followUser,
@@ -415,6 +534,7 @@ export function createSocialService(db, pushService = null) {
     blockUser,
     getUserPublicProfile,
     getFriendsRanking,
+    getHomeHighlight,
     sendTap,
     muteTaps,
     unmuteTaps,

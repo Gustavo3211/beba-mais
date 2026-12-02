@@ -1,9 +1,21 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { GoalCelebration } from '../components/GoalCelebration';
-import { BottleIcon, CupIcon, DropletIcon, GlassIcon, PencilIcon, PlusIcon } from '../components/Icons';
+import {
+  BellIcon,
+  BottleIcon,
+  ChevronRightIcon,
+  CupIcon,
+  DropletIcon,
+  GlassIcon,
+  PencilIcon,
+  PlusIcon,
+  TrashIcon,
+  UsersIcon,
+} from '../components/Icons';
+import { ModalSheet } from '../components/ModalSheet';
 import { PressableScale } from '../components/PressableScale';
 import { ProgressRing } from '../components/ProgressRing';
 import { StreakWeek } from '../components/StreakWeek';
@@ -11,13 +23,24 @@ import { useAnimatedNumber } from '../hooks/useAnimatedNumber';
 import { playGoalComplete } from '../sound';
 import { dayRecords, dayTotal, longDate, numberFormat, timeFormat, todayKey } from '../logic';
 import { colors } from '../theme';
-import { AppState } from '../types';
+import { AppState, WaterRecord } from '../types';
+
+export type SocialHighlight = {
+  kind: 'ahead' | 'chase' | 'group';
+  name: string;
+  text: string;
+};
 
 type Props = {
   state: AppState;
+  socialHighlight?: SocialHighlight | null;
   onAdd: (amount: number) => void;
   onUndo: () => void;
+  onEditRecord?: (id: string, amountMl: number) => void;
+  onDeleteRecord?: (id: string) => void;
   onOpenSettings: () => void;
+  onOpenSocial?: () => void;
+  onOpenReminders?: () => void;
 };
 
 const QUICK_ADDS = [
@@ -26,7 +49,17 @@ const QUICK_ADDS = [
   { amount: 500, Icon: BottleIcon, iconSize: 24 },
 ];
 
-export function HomeScreen({ state, onAdd, onUndo, onOpenSettings }: Props) {
+export function HomeScreen({
+  state,
+  socialHighlight = null,
+  onAdd,
+  onUndo,
+  onEditRecord,
+  onDeleteRecord,
+  onOpenSettings,
+  onOpenSocial,
+  onOpenReminders,
+}: Props) {
   const today = todayKey();
   const total = dayTotal(state.records, today);
   const goal = state.settings.goal;
@@ -41,6 +74,9 @@ export function HomeScreen({ state, onAdd, onUndo, onOpenSettings }: Props) {
   const pulse = useRef(new Animated.Value(0)).current;
   const flash = useRef(new Animated.Value(0)).current;
   const [celebrateKey, setCelebrateKey] = useState(0);
+  const [editingRecord, setEditingRecord] = useState<WaterRecord | null>(null);
+  const [editAmount, setEditAmount] = useState('');
+  const [editError, setEditError] = useState('');
 
   useEffect(() => {
     Animated.timing(barAnim, {
@@ -188,6 +224,25 @@ export function HomeScreen({ state, onAdd, onUndo, onOpenSettings }: Props) {
 
       <StreakWeek records={state.records} goal={goal} />
 
+      {socialHighlight && onOpenSocial ? (
+        <PressableScale
+          style={styles.socialCard}
+          onPress={onOpenSocial}
+          activeScale={0.98}
+          overlayRadius={16}
+          accessibilityRole="button"
+          accessibilityLabel={socialHighlight.text}
+        >
+          <View style={styles.socialAvatar}>
+            <UsersIcon size={17} color={colors.aqua} />
+          </View>
+          <Text style={styles.socialText} numberOfLines={1}>
+            {socialHighlight.text}
+          </Text>
+          <ChevronRightIcon size={17} color={colors.muted} />
+        </PressableScale>
+      ) : null}
+
       <View style={styles.records}>
         <View style={styles.sectionTitle}>
           <Text style={styles.h2}>Hoje</Text>
@@ -211,18 +266,109 @@ export function HomeScreen({ state, onAdd, onUndo, onOpenSettings }: Props) {
           </View>
         ) : (
           <View style={styles.list}>
-            {records.map((record) => (
-              <View key={record.id} style={styles.recordRow}>
-                <View style={styles.recordIcon}>
-                  <DropletIcon size={19} />
-                </View>
-                <Text style={styles.recordTime}>{timeFormat(record.timestamp)}</Text>
-                <Text style={styles.recordAmount}>+{numberFormat(record.amount)} ml</Text>
-              </View>
-            ))}
+            {records.map((record) => {
+              const fromBottle =
+                record.source === 'dispenser' ||
+                record.source === 'phone_tap' ||
+                record.source === 'iot';
+              return (
+                <PressableScale
+                  key={record.id}
+                  style={styles.recordRow}
+                  onPress={() => {
+                    setEditingRecord(record);
+                    setEditAmount(String(Math.round(record.amount)));
+                    setEditError('');
+                  }}
+                  activeScale={0.98}
+                  overlayRadius={15}
+                >
+                  <View style={styles.recordIcon}>
+                    {fromBottle ? (
+                      <BottleIcon size={20} color={colors.aqua} />
+                    ) : (
+                      <DropletIcon size={19} />
+                    )}
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.recordTime}>{timeFormat(record.timestamp)}</Text>
+                    {record.bottleName ? (
+                      <Text style={styles.recordOrigin} numberOfLines={1}>
+                        {record.bottleName}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text style={styles.recordAmount}>+{numberFormat(record.amount)} ml</Text>
+                </PressableScale>
+              );
+            })}
           </View>
         )}
       </View>
+
+      {onOpenReminders ? (
+        <PressableScale
+          style={styles.remindersShortcut}
+          onPress={onOpenReminders}
+          activeScale={0.98}
+          overlayRadius={15}
+        >
+          <BellIcon size={17} color={colors.muted} />
+          <Text style={styles.remindersShortcutText}>Lembretes e horário de silêncio</Text>
+          <ChevronRightIcon size={16} color={colors.muted} />
+        </PressableScale>
+      ) : null}
+
+      <ModalSheet visible={editingRecord !== null} onClose={() => setEditingRecord(null)}>
+        <Text style={styles.modalTitle}>Editar registro</Text>
+        <TextInput
+          value={editAmount}
+          onChangeText={(v) => {
+            setEditAmount(v);
+            setEditError('');
+          }}
+          keyboardType="number-pad"
+          placeholder="Quantidade em ml"
+          placeholderTextColor={colors.navInactive}
+          style={styles.modalInput}
+        />
+        {editError ? <Text style={styles.modalError}>{editError}</Text> : null}
+        <PressableScale
+          onPress={() => {
+            if (!editingRecord) return;
+            const val = Math.round(Number(editAmount));
+            if (!Number.isFinite(val) || val < 1 || val > 5000) {
+              setEditError('Informe um valor entre 1 e 5000 ml.');
+              return;
+            }
+            onEditRecord?.(editingRecord.id, val);
+            setEditingRecord(null);
+          }}
+          activeScale={0.98}
+          overlayRadius={14}
+        >
+          <LinearGradient
+            colors={['#8cddff', '#53bcef']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.modalSaveBtn}
+          >
+            <Text style={styles.modalSaveText}>Salvar</Text>
+          </LinearGradient>
+        </PressableScale>
+        <PressableScale
+          style={styles.modalDeleteBtn}
+          onPress={() => {
+            if (!editingRecord) return;
+            onDeleteRecord?.(editingRecord.id);
+            setEditingRecord(null);
+          }}
+          activeScale={0.97}
+        >
+          <TrashIcon size={16} color="#f87171" />
+          <Text style={styles.modalDeleteText}>Excluir registro</Text>
+        </PressableScale>
+      </ModalSheet>
     </View>
   );
 }
@@ -466,5 +612,105 @@ const styles = StyleSheet.create({
   emptyText: {
     color: colors.muted,
     fontSize: 14,
+  },
+  socialCard: {
+    marginTop: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(94, 234, 212, 0.28)',
+    backgroundColor: colors.surface,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  socialAvatar: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(94, 234, 212, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  socialText: {
+    flex: 1,
+    color: colors.text,
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  recordOrigin: {
+    color: colors.aqua,
+    fontSize: 11.5,
+    fontWeight: '600',
+    marginTop: 1,
+  },
+  remindersShortcut: {
+    marginTop: 18,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  remindersShortcutText: {
+    flex: 1,
+    color: colors.muted,
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  modalTitle: {
+    color: colors.text,
+    fontSize: 20,
+    fontWeight: '800',
+    marginBottom: 12,
+  },
+  modalInput: {
+    minHeight: 50,
+    paddingHorizontal: 14,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface2,
+    color: colors.text,
+    fontSize: 16,
+  },
+  modalError: {
+    color: '#fca5a5',
+    fontSize: 13,
+    marginTop: 8,
+  },
+  modalSaveBtn: {
+    minHeight: 52,
+    marginTop: 14,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalSaveText: {
+    color: colors.blueDark,
+    fontSize: 15.5,
+    fontWeight: '800',
+  },
+  modalDeleteBtn: {
+    minHeight: 46,
+    marginTop: 10,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(248, 113, 113, 0.28)',
+    backgroundColor: 'rgba(248, 113, 113, 0.08)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  modalDeleteText: {
+    color: '#fca5a5',
+    fontSize: 14,
+    fontWeight: '700',
   },
 });
