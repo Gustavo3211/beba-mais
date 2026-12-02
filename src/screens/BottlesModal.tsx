@@ -29,6 +29,7 @@ type Props = {
   onCreate: (input: { tagUid: string; name: string; capacityMl: number }) => Promise<Bottle>;
   onUpdate: (id: number, patch: { name?: string; capacityMl?: number }) => Promise<Bottle>;
   onDelete: (id: number) => Promise<void>;
+  onQuickTapBottle?: (bottle: Bottle) => void;
   onClose: () => void;
   onToast: (message: string) => void;
 };
@@ -47,6 +48,7 @@ export function BottlesModal({
   onCreate,
   onUpdate,
   onDelete,
+  onQuickTapBottle,
   onClose,
   onToast,
 }: Props) {
@@ -219,6 +221,11 @@ export function BottlesModal({
 
       {step === 'list' ? (
         <View style={styles.section}>
+          <View style={styles.infoBanner}>
+            <Text style={styles.infoBannerText}>
+              Cadastre suas garrafas e toque em <Text style={{ color: colors.text, fontWeight: '700' }}>Registrar</Text> para lançar o consumo pela garrafa (Cheia, 1/2, 1/4 ou livre). O simulador de bebedouro no Perfil é apenas para testes em modo dev.
+            </Text>
+          </View>
           {loading ? (
             <SkeletonList count={2} height={64} />
           ) : error && bottles.length === 0 ? (
@@ -236,23 +243,35 @@ export function BottlesModal({
           ) : (
             <View style={styles.list}>
               {bottles.map((bottle) => (
-                <PressableScale
-                  key={bottle.id}
-                  style={styles.bottleRow}
-                  onPress={() => openEdit(bottle)}
-                  activeScale={0.98}
-                  overlayRadius={15}
-                >
-                  <View style={styles.bottleIcon}>
-                    <BottleIcon size={21} color={colors.blue} />
-                  </View>
-                  <View style={styles.bottleInfo}>
-                    <Text style={styles.bottleName}>{bottle.name}</Text>
-                    <Text style={styles.bottleMeta}>
-                      {bottle.capacityMl} ml · {bottle.tagUid}
-                    </Text>
-                  </View>
-                </PressableScale>
+                <View key={bottle.id} style={styles.bottleRow}>
+                  <PressableScale
+                    style={styles.bottleMainTap}
+                    onPress={() => openEdit(bottle)}
+                    activeScale={0.98}
+                  >
+                    <View style={styles.bottleIcon}>
+                      <BottleIcon size={21} color={colors.blue} />
+                    </View>
+                    <View style={styles.bottleInfo}>
+                      <Text style={styles.bottleName}>{bottle.name}</Text>
+                      <Text style={styles.bottleMeta}>
+                        {bottle.capacityMl} ml · {bottle.tagUid}
+                      </Text>
+                    </View>
+                  </PressableScale>
+                  {onQuickTapBottle ? (
+                    <PressableScale
+                      style={styles.registerChip}
+                      onPress={() => {
+                        onClose();
+                        onQuickTapBottle(bottle);
+                      }}
+                      activeScale={0.95}
+                    >
+                      <Text style={styles.registerChipText}>Registrar</Text>
+                    </PressableScale>
+                  ) : null}
+                </View>
               ))}
             </View>
           )}
@@ -447,12 +466,43 @@ const styles = StyleSheet.create({
   bottleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    padding: 13,
+    gap: 10,
+    padding: 12,
     borderRadius: 15,
     borderWidth: 1,
     borderColor: colors.line,
     backgroundColor: colors.surface,
+  },
+  bottleMainTap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  registerChip: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 11,
+    backgroundColor: 'rgba(114, 208, 250, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(114, 208, 250, 0.3)',
+  },
+  registerChipText: {
+    color: colors.blue,
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  infoBanner: {
+    padding: 11,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface2,
+  },
+  infoBannerText: {
+    color: colors.muted,
+    fontSize: 12.5,
+    lineHeight: 17,
   },
   bottleIcon: {
     width: 40,

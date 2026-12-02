@@ -17,6 +17,7 @@ import { createCompetitionRoutes } from './routes/competitionRoutes.js';
 import { createDeviceRoutes } from './routes/deviceRoutes.js';
 import { createDispenserRoutes } from './routes/dispenserRoutes.js';
 import { createGroupRoutes } from './routes/groupRoutes.js';
+import { createInboxRoutes } from './routes/inboxRoutes.js';
 import { createIotRoutes } from './routes/iotRoutes.js';
 import { createPushRoutes } from './routes/pushRoutes.js';
 import { createReminderRoutes } from './routes/reminderRoutes.js';
@@ -29,6 +30,7 @@ import { createBottleService } from './services/bottleService.js';
 import { createCompetitionService } from './services/competitionService.js';
 import { createDeviceService } from './services/deviceService.js';
 import { createGroupService } from './services/groupService.js';
+import { createInboxService } from './services/inboxService.js';
 import { createPushService } from './services/pushService.js';
 import { createReminderService } from './services/reminderService.js';
 import { createSocialService } from './services/socialService.js';
@@ -80,9 +82,10 @@ export function createApp({ db, config, streamManager = createStreamManager() })
   const bottleService = createBottleService(db);
   const reminderService = createReminderService(db);
   const pushService = createPushService(db);
-  const socialService = createSocialService(db, pushService);
-  const groupService = createGroupService(db, pushService);
-  const competitionService = createCompetitionService(db, pushService);
+  const inboxService = createInboxService(db);
+  const socialService = createSocialService(db, pushService, inboxService);
+  const groupService = createGroupService(db, pushService, inboxService);
+  const competitionService = createCompetitionService(db, pushService, inboxService);
   const waterService = createWaterService(db, streamManager);
   const deviceService = createDeviceService(db);
 
@@ -113,6 +116,7 @@ export function createApp({ db, config, streamManager = createStreamManager() })
   app.use('/api/v1/devices', standardLimiter, createDeviceRoutes(deviceService, requireUserAuth));
   app.use('/api/v1/reminders', standardLimiter, createReminderRoutes(reminderService, requireUserAuth));
   app.use('/api/v1/push-tokens', standardLimiter, createPushRoutes(pushService, requireUserAuth));
+  app.use('/api/v1/notifications', standardLimiter, createInboxRoutes(inboxService, requireUserAuth));
   app.use('/api/v1/social', standardLimiter, createSocialRoutes(socialService, requireUserAuth));
   app.use('/api/v1/groups', standardLimiter, createGroupRoutes(groupService, requireUserAuth));
   app.use('/api/v1/competitions', standardLimiter, createCompetitionRoutes(competitionService, requireUserAuth));

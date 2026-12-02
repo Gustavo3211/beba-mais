@@ -1,19 +1,28 @@
 import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Easing, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Animated,
+  Easing,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { apiRequest } from './src/api/client';
 import { BottomNav, Tab } from './src/components/BottomNav';
-import { BrandDrop, NfcIcon } from './src/components/Icons';
+import { BellIcon, BrandDrop } from './src/components/Icons';
 import { PressableScale } from './src/components/PressableScale';
 import { SettingsModal } from './src/components/SettingsModal';
 import { OfflineBanner } from './src/components/StateViews';
 import { Toast, ToastState } from './src/components/Toast';
 import { useBottles } from './src/hooks/useBottles';
 import { useCompetitions } from './src/hooks/useCompetitions';
+import { useInbox } from './src/hooks/useInbox';
 import { useReminders } from './src/hooks/useReminders';
-import { getStreakWithFreeze, numberFormat } from './src/logic';
+import { numberFormat } from './src/logic';
 import {
   configureNotifications,
   registerQuickActionListeners,
@@ -27,6 +36,7 @@ import { CalendarScreen } from './src/screens/CalendarScreen';
 import { CompetitionModal } from './src/screens/CompetitionModal';
 import { DispenserSimulatorModal } from './src/screens/DispenserSimulatorModal';
 import { HomeScreen, SocialHighlight } from './src/screens/HomeScreen';
+import { NotificationsInboxModal } from './src/screens/NotificationsInboxModal';
 import { PhoneTapModal } from './src/screens/PhoneTapModal';
 import { PrivacyScreen } from './src/screens/PrivacyScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
@@ -50,6 +60,10 @@ function AppShell() {
   const [tab, setTab] = useState<Tab>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tapModalOpen, setTapModalOpen] = useState(false);
+  const [tapInitialBottle, setTapInitialBottle] = useState<Bottle | null>(null);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+  const [calendarRefreshNonce, setCalendarRefreshNonce] = useState(0);
   const [bottlesOpen, setBottlesOpen] = useState(false);
   const [pendingTagForBottle, setPendingTagForBottle] = useState<string | null>(null);
   const [simulatorOpen, setSimulatorOpen] = useState(false);
@@ -63,6 +77,7 @@ function AppShell() {
   const [socialHighlight, setSocialHighlight] = useState<SocialHighlight | null>(null);
   const [toast, setToast] = useState<ToastState>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const socialRefreshRef = useRef<(() => Promise<void> | void) | null>(null);
   const slideX = useRef(new Animated.Value(0)).current;
   const fade = useRef(new Animated.Value(1)).current;
 
@@ -100,6 +115,7 @@ function AppShell() {
     forgotPassword,
     resetPassword,
     deleteAccount,
+    refreshFromServer,
   } = useWaterStore({ onExternalWaterRecorded: handleExternalRecorded });
 
   const {
@@ -123,6 +139,52 @@ function AppShell() {
     loading: competitionsLoading,
     refresh: refreshCompetitions,
   } = useCompetitions(token);
+
+  const {
+    inbox,
+    loading: inboxLoading,
+    error: inboxError,
+    refresh: refreshInbox,
+  } = useInbox(token);
+
+  const refreshHomeHighlight = useCallback(async () => {
+    if (!token) {
+      setSocialHighlight(null);
+      return;
+    }
+    try {
+      const res = await apiRequest<{ highlight: SocialHighlight | null }>(
+        '/api/v1/social/home-highlight',
+        { token }
+      );
+      setSocialHighlight(res.highlight ?? null);
+    } catch {
+      // ignore transient network errors
+    }
+  }, [token]);
+
+  const handlePullRefresh = useCallback(async () => {
+    setPullRefreshing(true);
+    try {
+      await Promise.allSettled([
+        refreshFromServer(),
+        refreshBottles(),
+        refreshCompetitions(),
+        refreshInbox(),
+        refreshHomeHighlight(),
+        Promise.resolve(socialRefreshRef.current?.()),
+      ]);
+      setCalendarRefreshNonce((n) => n + 1);
+    } finally {
+      setPullRefreshing(false);
+    }
+  }, [
+    refreshFromServer,
+    refreshBottles,
+    refreshCompetitions,
+    refreshInbox,
+    refreshHomeHighlight,
+  ]);
 
   const simulatorEnabled =
     __DEV__ || process.env.EXPO_PUBLIC_ENABLE_SIMULATOR === 'true';
@@ -262,13 +324,23 @@ function AppShell() {
           </PressableScale>
           <PressableScale
             style={styles.iconButton}
-            onPress={() => setTapModalOpen(true)}
+            onPress={() => {
+              setInboxOpen(true);
+              if (token) refreshInbox();
+            }}
             activeScale={0.92}
             overlayRadius={16}
             accessibilityRole="button"
-            accessibilityLabel="Registrar gole com tag NFC da garrafa"
+            accessibilityLabel="Abrir notificações e convites"
           >
-            <NfcIcon size={21} />
+            <BellIcon size={21} />
+            {inbox.unreadCount > 0 ? (
+              <View style={styles.notifBadge}>
+                <Text style={styles.notifBadgeText}>
+                  {inbox.unreadCount > 9 ? '9+' : inbox.unreadCount}
+                </Text>
+              </View>
+            ) : null}
           </PressableScale>
         </View>
 
@@ -279,12 +351,22 @@ function AppShell() {
           style={styles.scroll}
           contentContainerStyle={{ paddingBottom: 96 + insets.bottom }}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={pullRefreshing}
+              onRefresh={handlePullRefresh}
+              tintColor={colors.blue}
+              colors={[colors.blue]}
+              progressBackgroundColor={colors.surface}
+            />
+          }
         >
           <Animated.View style={{ opacity: fade, transform: [{ translateX: slideX }] }}>
             {tab === 'home' ? (
               <HomeScreen
                 state={state}
                 socialHighlight={token ? socialHighlight : null}
+                hasBottles={bottles.length > 0}
                 onAdd={handleAdd}
                 onUndo={undoLast}
                 onEditRecord={editWater}
@@ -292,9 +374,30 @@ function AppShell() {
                 onOpenSettings={() => setSettingsOpen(true)}
                 onOpenSocial={() => changeTab('social')}
                 onOpenReminders={() => setRemindersOpen(true)}
+                onOpenBottleTap={() => {
+                  setTapInitialBottle(null);
+                  if (bottles.length > 0) {
+                    setTapModalOpen(true);
+                  } else {
+                    setPendingTagForBottle(null);
+                    setBottlesOpen(true);
+                  }
+                }}
               />
             ) : null}
-            {tab === 'calendar' ? <CalendarScreen state={state} /> : null}
+            {tab === 'calendar' ? (
+              <CalendarScreen
+                state={state}
+                token={token}
+                competitions={competitions}
+                refreshNonce={calendarRefreshNonce}
+                onOpenCompetition={(id) => {
+                  setCompId(id);
+                  setCompCreateMode(false);
+                  setCompModalOpen(true);
+                }}
+              />
+            ) : null}
             {tab === 'social' ? (
               <SocialScreen
                 state={state}
@@ -314,6 +417,8 @@ function AppShell() {
                   setCompPresetGroupId(presetGroupId ?? null);
                   setCompModalOpen(true);
                 }}
+                onRefreshSocialRef={socialRefreshRef}
+                onChangedInbox={refreshInbox}
                 onToast={showToast}
               />
             ) : null}
@@ -322,7 +427,6 @@ function AppShell() {
                 state={state}
                 user={user}
                 bottleCount={bottles.length}
-                freezeAvailable={getStreakWithFreeze(state.records, state.settings.goal).freezeAvailable}
                 onToast={showToast}
                 onOpenAuth={openAuth}
                 onLogout={logout}
@@ -354,7 +458,11 @@ function AppShell() {
       <PhoneTapModal
         visible={tapModalOpen}
         bottles={bottles}
-        onClose={() => setTapModalOpen(false)}
+        initialBottle={tapInitialBottle}
+        onClose={() => {
+          setTapModalOpen(false);
+          setTapInitialBottle(null);
+        }}
         onLogTap={handlePhoneTapLog}
         onRegisterTag={(uid) => {
           setPendingTagForBottle(uid ?? null);
@@ -372,6 +480,11 @@ function AppShell() {
         onCreate={createBottle}
         onUpdate={updateBottle}
         onDelete={deleteBottle}
+        onQuickTapBottle={(bottle) => {
+          setBottlesOpen(false);
+          setTapInitialBottle(bottle);
+          setTapModalOpen(true);
+        }}
         onClose={() => {
           setBottlesOpen(false);
           setPendingTagForBottle(null);
@@ -421,6 +534,26 @@ function AppShell() {
         onSaved={refreshCompetitions}
         onToast={showToast}
       />
+      <NotificationsInboxModal
+        visible={inboxOpen}
+        token={token}
+        inbox={inbox}
+        loading={inboxLoading}
+        error={inboxError}
+        onRefresh={refreshInbox}
+        onChanged={() => {
+          refreshInbox();
+          refreshCompetitions();
+          refreshHomeHighlight();
+          socialRefreshRef.current?.();
+        }}
+        onOpenAuth={() => {
+          setInboxOpen(false);
+          openAuth();
+        }}
+        onClose={() => setInboxOpen(false)}
+        onToast={showToast}
+      />
     </View>
   );
 }
@@ -467,6 +600,25 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.line,
     backgroundColor: colors.surface,
+  },
+  notifBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    minWidth: 20,
+    height: 20,
+    paddingHorizontal: 5,
+    borderRadius: 10,
+    backgroundColor: colors.blue,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: colors.bg,
+  },
+  notifBadgeText: {
+    color: '#061523',
+    fontSize: 10,
+    fontWeight: '900',
   },
   scroll: {
     flex: 1,

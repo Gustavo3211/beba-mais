@@ -21,7 +21,7 @@ cp .env.example .env
 npm install
 docker compose up -d   # ou podman / MySQL local
 npm run db:migrate
-npm run db:seed        # cria 5 usuários fake (senha: beba1234), grupo UNIFACISA-2026 e competição
+npm run db:seed        # cria 5 usuários fake (senha: beba1234), grupo AGUA-2026 e competição
 npm run dev
 ```
 

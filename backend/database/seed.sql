@@ -25,7 +25,7 @@ INSERT INTO fountains (code, name, location, api_key_hash, is_active)
 VALUES (
   'BEBA-B700',
   'Bebedouro Inteligente Central',
-  'UNIFACISA - Bloco Principal',
+  'Bloco Principal',
   SHA2('dev-fountain-secret-b700', 256),
   1
 )

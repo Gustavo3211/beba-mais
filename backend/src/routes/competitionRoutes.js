@@ -20,6 +20,14 @@ const updateCompetitionSchema = z.object({
   endDate: z.string().regex(dateRegex).optional(),
 });
 
+const respondSchema = z.object({
+  accept: z.boolean(),
+});
+
+const inviteSchema = z.object({
+  userIds: z.array(z.number().int().positive()).min(1).max(50),
+});
+
 function parseId(raw) {
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) throw new ValidationError('ID inválido.');
@@ -46,10 +54,36 @@ export function createCompetitionRoutes(competitionService, requireUserAuth) {
     res.status(200).json({ competition });
   });
 
+  router.post('/:id/respond', validateBody(respondSchema), async (req, res) => {
+    const compId = parseId(req.params.id);
+    const result = await competitionService.respondCompetitionInvite(
+      req.user.id,
+      compId,
+      req.body.accept
+    );
+    res.status(200).json(result);
+  });
+
+  router.post('/:id/invite', validateBody(inviteSchema), async (req, res) => {
+    const compId = parseId(req.params.id);
+    const result = await competitionService.inviteParticipants(
+      req.user.id,
+      compId,
+      req.body.userIds
+    );
+    res.status(200).json(result);
+  });
+
   router.patch('/:id', validateBody(updateCompetitionSchema), async (req, res) => {
     const compId = parseId(req.params.id);
     const competition = await competitionService.updateCompetition(req.user.id, compId, req.body);
     res.status(200).json({ competition });
+  });
+
+  router.delete('/:id', async (req, res) => {
+    const compId = parseId(req.params.id);
+    const result = await competitionService.deleteCompetition(req.user.id, compId);
+    res.status(200).json(result);
   });
 
   return router;

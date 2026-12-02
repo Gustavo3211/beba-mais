@@ -1,11 +1,11 @@
 import {
   computeBestYearStreak,
-  computeStreakWithFreeze,
+  computeCurrentStreak,
   computeYearStats,
   dateKeyInTimezone,
   normalizeSqlDate,
 } from '../utils/dates.js';
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js';
+import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js';
 import { computeUncappedPercentage, rankEntriesByPercentage } from '../utils/rankings.js';
 
 export const ACHIEVEMENTS_CATALOG = [
@@ -18,7 +18,7 @@ export const ACHIEVEMENTS_CATALOG = [
   { key: 'first_group', title: 'Em equipe', hint: 'Entre ou crie um grupo com amigos.' },
 ];
 
-export function createSocialService(db, pushService = null) {
+export function createSocialService(db, pushService = null, inboxService = null) {
   async function getBlockRelation(userA, userB) {
     const rows = await db.query(
       `SELECT blocker_id, blocked_id
@@ -37,6 +37,42 @@ export function createSocialService(db, pushService = null) {
     }
   }
 
+  async function getFriendshipBetween(userA, userB) {
+    const rows = await db.query(
+      `SELECT id, requester_id, addressee_id, status
+       FROM friendships
+       WHERE (requester_id = ? AND addressee_id = ?)
+          OR (requester_id = ? AND addressee_id = ?)
+       LIMIT 1`,
+      [userA, userB, userB, userA]
+    );
+    return rows[0] ?? null;
+  }
+
+  function mapFriendshipStatus(row, meId) {
+    if (!row) return 'none';
+    if (row.status === 'accepted') return 'friends';
+    return Number(row.requester_id) === Number(meId) ? 'pending_sent' : 'pending_received';
+  }
+
+  async function getAcceptedFriendsRows(meId) {
+    return db.query(
+      `SELECT u.id, u.name, u.friend_code, u.daily_goal_ml, u.timezone, u.privacy_hide_from_rankings
+       FROM friendships f
+       INNER JOIN users u
+         ON u.id = CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END
+       WHERE (f.requester_id = ? OR f.addressee_id = ?)
+         AND f.status = 'accepted'
+         AND NOT EXISTS (
+           SELECT 1 FROM blocks b
+           WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+              OR (b.blocker_id = u.id AND b.blocked_id = ?)
+         )
+       ORDER BY u.name ASC`,
+      [meId, meId, meId, meId, meId]
+    );
+  }
+
   async function searchUsers(meId, query) {
     const q = query.trim();
     if (!q) return [];
@@ -44,7 +80,7 @@ export function createSocialService(db, pushService = null) {
     const codeExact = q.toUpperCase();
 
     const rows = await db.query(
-      `SELECT u.id, u.name, u.friend_code, u.daily_goal_ml
+      `SELECT u.id, u.name, u.friend_code
        FROM users u
        WHERE u.id <> ?
          AND (LOWER(u.name) LIKE ? OR LOWER(u.email) LIKE ? OR u.friend_code = ?)
@@ -58,78 +94,119 @@ export function createSocialService(db, pushService = null) {
       [meId, like, like, codeExact, meId, meId]
     );
 
-    const followingRows = await db.query(
-      'SELECT following_id FROM follows WHERE follower_id = ?',
-      [meId]
-    );
-    const followingSet = new Set(followingRows.map((r) => Number(r.following_id)));
-
-    return rows.map((r) => ({
-      id: Number(r.id),
-      name: r.name,
-      friendCode: r.friend_code ?? null,
-      isFollowing: followingSet.has(Number(r.id)),
-    }));
+    const results = [];
+    for (const r of rows) {
+      const relation = await getFriendshipBetween(meId, r.id);
+      results.push({
+        id: Number(r.id),
+        name: r.name,
+        friendCode: r.friend_code ?? null,
+        friendshipStatus: mapFriendshipStatus(relation, meId),
+      });
+    }
+    return results;
   }
 
-  async function followUser(meId, targetId) {
+  async function sendFriendRequest(meId, targetId) {
     if (Number(meId) === Number(targetId)) {
-      throw new ValidationError('Você não pode seguir a si mesmo.');
+      throw new ValidationError('Você não pode adicionar a si mesmo.');
     }
-    const targetRows = await db.query('SELECT id FROM users WHERE id = ? LIMIT 1', [targetId]);
-    if (targetRows.length === 0) throw new NotFoundError('Usuário não encontrado.');
-
+    const [meRows, targetRows] = await Promise.all([
+      db.query('SELECT id, name FROM users WHERE id = ? LIMIT 1', [meId]),
+      db.query('SELECT id, name FROM users WHERE id = ? LIMIT 1', [targetId]),
+    ]);
+    if (meRows.length === 0 || targetRows.length === 0) {
+      throw new NotFoundError('Usuário não encontrado.');
+    }
     await ensureNotBlocked(meId, targetId);
 
+    const existing = await getFriendshipBetween(meId, targetId);
+    if (existing) {
+      if (existing.status === 'accepted') {
+        return { status: 'friends', userId: Number(targetId) };
+      }
+      if (Number(existing.requester_id) === Number(targetId)) {
+        // O outro já pediu amizade -> aceita automaticamente
+        await db.query(
+          `UPDATE friendships SET status = 'accepted', responded_at = NOW(3) WHERE id = ?`,
+          [existing.id]
+        );
+        if (inboxService) {
+          await inboxService.addAlert(targetId, {
+            kind: 'friend_accepted',
+            title: 'Amizade confirmada',
+            body: `${meRows[0].name} aceitou seu pedido de amizade.`,
+            refType: 'user',
+            refId: Number(meId),
+          });
+        }
+        return { status: 'friends', userId: Number(targetId) };
+      }
+      return { status: 'pending_sent', userId: Number(targetId) };
+    }
+
     await db.query(
-      `INSERT INTO follows (follower_id, following_id)
-       VALUES (?, ?)
-       ON DUPLICATE KEY UPDATE follower_id = follower_id`,
-      [meId, targetId]
+      'INSERT INTO friendships (requester_id, addressee_id, status) VALUES (?, ?, ?)',
+      [meId, targetId, 'pending']
     );
-    return { following: true, userId: Number(targetId) };
+
+    if (pushService) {
+      await pushService.sendRemotePush(Number(targetId), {
+        type: 'groupInvite',
+        title: 'Novo pedido de amizade',
+        body: `${meRows[0].name} quer ser seu amigo no BEBA+.`,
+        data: { userId: Number(meId) },
+      });
+    }
+
+    return { status: 'pending_sent', userId: Number(targetId) };
   }
 
-  async function unfollowUser(meId, targetId) {
-    await db.query('DELETE FROM follows WHERE follower_id = ? AND following_id = ?', [meId, targetId]);
-    return { following: false, userId: Number(targetId) };
-  }
-
-  async function listFollowers(meId) {
+  async function respondFriendRequest(meId, requesterId, accept) {
     const rows = await db.query(
-      `SELECT u.id, u.name, u.friend_code
-       FROM follows f
-       INNER JOIN users u ON u.id = f.follower_id
-       WHERE f.following_id = ?
-         AND NOT EXISTS (
-           SELECT 1 FROM blocks b
-           WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
-              OR (b.blocker_id = u.id AND b.blocked_id = ?)
-         )
-       ORDER BY u.name ASC`,
-      [meId, meId, meId]
+      `SELECT id FROM friendships
+       WHERE requester_id = ? AND addressee_id = ? AND status = 'pending'
+       LIMIT 1`,
+      [requesterId, meId]
     );
-    return rows.map((r) => ({
-      id: Number(r.id),
-      name: r.name,
-      friendCode: r.friend_code ?? null,
-    }));
+    if (rows.length === 0) {
+      throw new NotFoundError('Pedido de amizade pendente não encontrado.');
+    }
+
+    if (accept) {
+      await db.query(
+        `UPDATE friendships SET status = 'accepted', responded_at = NOW(3) WHERE id = ?`,
+        [rows[0].id]
+      );
+      const meRows = await db.query('SELECT name FROM users WHERE id = ? LIMIT 1', [meId]);
+      if (inboxService && meRows[0]) {
+        await inboxService.addAlert(requesterId, {
+          kind: 'friend_accepted',
+          title: 'Pedido de amizade aceito',
+          body: `${meRows[0].name} agora é seu amigo no BEBA+.`,
+          refType: 'user',
+          refId: Number(meId),
+        });
+      }
+      return { status: 'friends', userId: Number(requesterId) };
+    }
+
+    await db.query('DELETE FROM friendships WHERE id = ?', [rows[0].id]);
+    return { status: 'declined', userId: Number(requesterId) };
   }
 
-  async function listFollowing(meId) {
-    const rows = await db.query(
-      `SELECT u.id, u.name, u.friend_code
-       FROM follows f
-       INNER JOIN users u ON u.id = f.following_id
-       WHERE f.follower_id = ?
-         AND NOT EXISTS (
-           SELECT 1 FROM blocks b
-           WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
-              OR (b.blocker_id = u.id AND b.blocked_id = ?)
-         )
-       ORDER BY u.name ASC`,
-      [meId, meId, meId]
+  async function removeFriend(meId, targetId) {
+    await db.query(
+      `DELETE FROM friendships
+       WHERE (requester_id = ? AND addressee_id = ?)
+          OR (requester_id = ? AND addressee_id = ?)`,
+      [meId, targetId, targetId, meId]
     );
+    return { removed: true, userId: Number(targetId) };
+  }
+
+  async function listFriends(meId) {
+    const rows = await getAcceptedFriendsRows(meId);
     return rows.map((r) => ({
       id: Number(r.id),
       name: r.name,
@@ -146,7 +223,13 @@ export function createSocialService(db, pushService = null) {
 
     await db.withTransaction(async (tx) => {
       await tx.query(
-        'DELETE FROM follows WHERE (follower_id = ? AND following_id = ?) OR (follower_id = ? AND following_id = ?)',
+        `DELETE FROM friendships
+         WHERE (requester_id = ? AND addressee_id = ?)
+            OR (requester_id = ? AND addressee_id = ?)`,
+        [meId, targetId, targetId, meId]
+      );
+      await tx.query(
+        'DELETE FROM group_invites WHERE (inviter_id = ? AND invitee_id = ?) OR (inviter_id = ? AND invitee_id = ?)',
         [meId, targetId, targetId, meId]
       );
       await tx.query(
@@ -169,25 +252,17 @@ export function createSocialService(db, pushService = null) {
     if (rows.length === 0) throw new NotFoundError('Usuário não encontrado.');
     const target = rows[0];
 
-    const followRows = await db.query(
-      'SELECT id FROM follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-      [meId, targetId]
-    );
-    const isFollowing = followRows.length > 0;
+    const relation = await getFriendshipBetween(meId, targetId);
+    const friendshipStatus = mapFriendshipStatus(relation, meId);
+    const isFriend = friendshipStatus === 'friends';
     const isSelf = Number(meId) === Number(targetId);
 
-    const muteRows = await db.query(
-      'SELECT user_id FROM tap_mutes WHERE user_id = ? AND muted_user_id = ? LIMIT 1',
-      [meId, targetId]
-    );
-
-    if (Boolean(target.privacy_followers_only) && !isFollowing && !isSelf) {
+    if (Boolean(target.privacy_followers_only) && !isFriend && !isSelf) {
       return {
         id: Number(target.id),
         name: target.name,
         friendCode: target.friend_code ?? null,
-        isFollowing,
-        isTapMuted: muteRows.length > 0,
+        friendshipStatus,
         privateProfile: true,
         today: null,
       };
@@ -205,8 +280,7 @@ export function createSocialService(db, pushService = null) {
       id: Number(target.id),
       name: target.name,
       friendCode: target.friend_code ?? null,
-      isFollowing,
-      isTapMuted: muteRows.length > 0,
+      friendshipStatus,
       privateProfile: false,
       today: {
         consumedMl,
@@ -224,25 +298,14 @@ export function createSocialService(db, pushService = null) {
     if (meRows.length === 0) throw new NotFoundError('Usuário não encontrado.');
     const me = meRows[0];
 
-    const followedUsers = await db.query(
-      `SELECT u.id, u.name, u.friend_code, u.daily_goal_ml, u.timezone, u.privacy_hide_from_rankings
-       FROM follows f
-       INNER JOIN users u ON u.id = f.following_id
-       WHERE f.follower_id = ?
-         AND u.privacy_hide_from_rankings = 0
-         AND NOT EXISTS (
-           SELECT 1 FROM blocks b
-           WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
-              OR (b.blocker_id = u.id AND b.blocked_id = ?)
-         )`,
-      [meId, meId, meId]
-    );
+    const friendRows = await getAcceptedFriendsRows(meId);
+    const visibleFriends = friendRows.filter((u) => !u.privacy_hide_from_rankings);
 
     const candidates = [];
     if (!me.privacy_hide_from_rankings) {
       candidates.push(me);
     }
-    candidates.push(...followedUsers);
+    candidates.push(...visibleFriends);
 
     const entries = [];
     for (const u of candidates) {
@@ -264,146 +327,82 @@ export function createSocialService(db, pushService = null) {
       });
     }
 
-    const ranking = rankEntriesByPercentage(entries);
-    const myEntry = ranking.find((r) => r.isMe) ?? null;
+    const rankingBase = rankEntriesByPercentage(entries);
+    const myEntry = rankingBase.find((r) => r.isMe) ?? null;
+    const leader = rankingBase[0] ?? null;
+
+    const ranking = rankingBase.map((entry) => ({
+      ...entry,
+      diffFromMePct: myEntry ? entry.percentage - myEntry.percentage : 0,
+      diffFromMeMl: myEntry ? entry.consumedMl - myEntry.consumedMl : 0,
+      diffFromLeaderPct: leader ? leader.percentage - entry.percentage : 0,
+    }));
+
+    let advantageText = null;
+    if (myEntry && ranking.length > 1) {
+      if (myEntry.position === 1) {
+        const second = ranking[1];
+        const diffPct = myEntry.percentage - second.percentage;
+        const diffMl = myEntry.consumedMl - second.consumedMl;
+        const secondFirst = second.name.split(/\s+/)[0];
+        advantageText =
+          diffPct > 0
+            ? `Você lidera com +${diffPct}% sobre ${secondFirst}`
+            : diffMl > 0
+              ? `Você lidera com +${diffMl} ml sobre ${secondFirst}`
+              : `Empatado em 1º lugar com ${secondFirst}`;
+      } else if (leader) {
+        const diffPct = leader.percentage - myEntry.percentage;
+        const leaderFirst = leader.name.split(/\s+/)[0];
+        advantageText = `Faltam ${diffPct}% para alcançar ${leaderFirst} (1º)`;
+      }
+    }
 
     return {
       hiddenByPrivacy: Boolean(me.privacy_hide_from_rankings),
       myPosition: myEntry?.position ?? null,
       myPercentage: myEntry?.percentage ?? null,
+      advantageText,
       ranking,
     };
   }
 
-  async function sendTap(meId, targetId) {
-    if (Number(meId) === Number(targetId)) {
-      throw new ValidationError('Você não pode enviar tapinha para si mesmo.');
-    }
-    await ensureNotBlocked(meId, targetId);
-
-    const [meRows, targetRows] = await Promise.all([
-      db.query('SELECT id, name, timezone FROM users WHERE id = ? LIMIT 1', [meId]),
-      db.query('SELECT id, name, timezone FROM users WHERE id = ? LIMIT 1', [targetId]),
-    ]);
-    if (meRows.length === 0 || targetRows.length === 0) {
-      throw new NotFoundError('Usuário não encontrado.');
-    }
-    const me = meRows[0];
-    const target = targetRows[0];
-
-    const muted = await db.query(
-      'SELECT user_id FROM tap_mutes WHERE user_id = ? AND muted_user_id = ? LIMIT 1',
-      [targetId, meId]
+  async function getFriendsConsumptionForDate(meId, dateKey) {
+    const meRows = await db.query(
+      'SELECT id, daily_goal_ml FROM users WHERE id = ? LIMIT 1',
+      [meId]
     );
-    if (muted.length > 0) {
-      throw new ForbiddenError('Este usuário silenciou tapinhas seus.');
-    }
+    if (meRows.length === 0) throw new NotFoundError('Usuário não encontrado.');
 
-    const tapDate = dateKeyInTimezone(new Date(), target.timezone || 'America/Sao_Paulo');
-    const existing = await db.query(
-      'SELECT id FROM taps WHERE sender_id = ? AND receiver_id = ? AND tap_date = ? LIMIT 1',
-      [meId, targetId, tapDate]
+    const mySumRows = await db.query(
+      'SELECT total_ml FROM daily_summaries WHERE user_id = ? AND consumed_date = ? LIMIT 1',
+      [meId, dateKey]
     );
-    if (existing.length > 0) {
-      throw new ConflictError('Você já mandou um tapinha para este amigo hoje.');
-    }
+    const myMl = Number(mySumRows[0]?.total_ml ?? 0);
 
-    await db.query(
-      'INSERT INTO taps (sender_id, receiver_id, tap_date) VALUES (?, ?, ?)',
-      [meId, targetId, tapDate]
-    );
-
-    if (pushService) {
-      await pushService.sendRemotePush(Number(targetId), {
-        type: 'tap',
-        title: `${me.name} mandou um tapinha 💧`,
-        body: 'Bora tomar um gole de água agora?',
-        data: { senderId: Number(meId) },
+    const friends = await getAcceptedFriendsRows(meId);
+    const items = [];
+    for (const f of friends) {
+      if (f.privacy_hide_from_rankings) continue;
+      const sumRows = await db.query(
+        'SELECT total_ml FROM daily_summaries WHERE user_id = ? AND consumed_date = ? LIMIT 1',
+        [f.id, dateKey]
+      );
+      const consumedMl = Number(sumRows[0]?.total_ml ?? 0);
+      const goalMl = Number(f.daily_goal_ml);
+      items.push({
+        userId: Number(f.id),
+        name: f.name,
+        friendCode: f.friend_code ?? null,
+        consumedMl,
+        goalMl,
+        percentage: computeUncappedPercentage(consumedMl, goalMl),
+        diffMlFromMe: myMl - consumedMl,
       });
     }
 
-    return { sent: true, receiverId: Number(targetId), date: tapDate };
-  }
-
-  async function muteTaps(meId, senderId) {
-    await db.query(
-      `INSERT INTO tap_mutes (user_id, muted_user_id)
-       VALUES (?, ?)
-       ON DUPLICATE KEY UPDATE user_id = user_id`,
-      [meId, senderId]
-    );
-    return { muted: true, userId: Number(senderId) };
-  }
-
-  async function unmuteTaps(meId, senderId) {
-    await db.query('DELETE FROM tap_mutes WHERE user_id = ? AND muted_user_id = ?', [meId, senderId]);
-    return { muted: false, userId: Number(senderId) };
-  }
-
-  async function getAchievements(userId) {
-    const userRows = await db.query(
-      'SELECT id, daily_goal_ml, timezone FROM users WHERE id = ? LIMIT 1',
-      [userId]
-    );
-    if (userRows.length === 0) throw new NotFoundError('Usuário não encontrado.');
-    const user = userRows[0];
-    const goalMl = Number(user.daily_goal_ml);
-    const tz = user.timezone || 'America/Sao_Paulo';
-    const todayKey = dateKeyInTimezone(new Date(), tz);
-    const year = Number(todayKey.slice(0, 4));
-
-    const [summaryRows, bottleRows, groupRows, unlockedRows] = await Promise.all([
-      db.query('SELECT consumed_date, total_ml, records_count FROM daily_summaries WHERE user_id = ?', [userId]),
-      db.query('SELECT id FROM bottles WHERE user_id = ? AND active = 1', [userId]),
-      db.query('SELECT id FROM group_members WHERE user_id = ? LIMIT 1', [userId]),
-      db.query('SELECT achievement_key, unlocked_at FROM user_achievements WHERE user_id = ?', [userId]),
-    ]);
-
-    const totalsMap = new Map();
-    let totalRecords = 0;
-    let anyGoalMet = false;
-    for (const row of summaryRows) {
-      const k = normalizeSqlDate(row.consumed_date);
-      const ml = Number(row.total_ml);
-      totalsMap.set(k, ml);
-      totalRecords += Number(row.records_count ?? 0);
-      if (ml >= goalMl) anyGoalMet = true;
-    }
-
-    const streakFreeze = computeStreakWithFreeze(totalsMap, goalMl, todayKey);
-    const bestStreak = computeBestYearStreak(totalsMap, goalMl, year, todayKey);
-    const yearStats = computeYearStats(totalsMap, goalMl, year, todayKey);
-    const maxStreak = Math.max(streakFreeze.streak, bestStreak);
-
-    const unlockedConditions = new Map([
-      ['first_drop', totalRecords >= 1 || totalsMap.size >= 1],
-      ['first_goal', anyGoalMet || yearStats.goalDays >= 1],
-      ['streak_7', maxStreak >= 7],
-      ['streak_30', maxStreak >= 30],
-      ['first_bottle', bottleRows.length >= 1],
-      ['bottles_10', bottleRows.length >= 10],
-      ['first_group', groupRows.length >= 1],
-    ]);
-
-    const existingMap = new Map(
-      unlockedRows.map((r) => [r.achievement_key, new Date(r.unlocked_at).toISOString()])
-    );
-
-    for (const item of ACHIEVEMENTS_CATALOG) {
-      if (unlockedConditions.get(item.key) && !existingMap.has(item.key)) {
-        await db.query(
-          'INSERT IGNORE INTO user_achievements (user_id, achievement_key) VALUES (?, ?)',
-          [userId, item.key]
-        );
-        existingMap.set(item.key, new Date().toISOString());
-      }
-    }
-
-    return ACHIEVEMENTS_CATALOG.map((item) => ({
-      ...item,
-      unlocked: existingMap.has(item.key),
-      unlockedAt: existingMap.get(item.key) ?? null,
-    }));
+    items.sort((a, b) => b.consumedMl - a.consumedMl || a.name.localeCompare(b.name));
+    return { date: dateKey, myMl, friends: items };
   }
 
   async function getHomeHighlight(meId) {
@@ -420,23 +419,10 @@ export function createSocialService(db, pushService = null) {
     );
     const myMl = Number(mySumRows[0]?.total_ml ?? 0);
 
-    // 1. Tenta comparação positiva com quem eu sigo
-    const followedRows = await db.query(
-      `SELECT u.id, u.name, u.timezone
-       FROM follows f
-       INNER JOIN users u ON u.id = f.following_id
-       WHERE f.follower_id = ?
-         AND u.privacy_hide_from_rankings = 0
-         AND NOT EXISTS (
-           SELECT 1 FROM blocks b
-           WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
-              OR (b.blocker_id = u.id AND b.blocked_id = ?)
-         )`,
-      [meId, meId, meId]
-    );
-
+    const friendRows = await getAcceptedFriendsRows(meId);
     const friendsToday = [];
-    for (const friend of followedRows) {
+    for (const friend of friendRows) {
+      if (friend.privacy_hide_from_rankings) continue;
       const fKey = dateKeyInTimezone(new Date(), friend.timezone || 'America/Sao_Paulo');
       const rows = await db.query(
         'SELECT total_ml FROM daily_summaries WHERE user_id = ? AND consumed_date = ? LIMIT 1',
@@ -449,9 +435,7 @@ export function createSocialService(db, pushService = null) {
       });
     }
 
-    const behindMe = friendsToday
-      .filter((f) => myMl > f.ml)
-      .sort((a, b) => b.ml - a.ml);
+    const behindMe = friendsToday.filter((f) => myMl > f.ml).sort((a, b) => b.ml - a.ml);
     if (behindMe.length > 0 && myMl > 0) {
       const target = behindMe[0];
       const diff = myMl - target.ml;
@@ -462,9 +446,7 @@ export function createSocialService(db, pushService = null) {
       };
     }
 
-    const aheadOfMe = friendsToday
-      .filter((f) => f.ml > myMl)
-      .sort((a, b) => a.ml - b.ml);
+    const aheadOfMe = friendsToday.filter((f) => f.ml > myMl).sort((a, b) => a.ml - b.ml);
     if (aheadOfMe.length > 0) {
       const target = aheadOfMe[0];
       const diff = target.ml - myMl;
@@ -475,7 +457,6 @@ export function createSocialService(db, pushService = null) {
       };
     }
 
-    // 2. Fallback: posição em grupo
     if (!me.privacy_hide_from_rankings) {
       const groupRows = await db.query(
         `SELECT g.id, g.name
@@ -525,19 +506,83 @@ export function createSocialService(db, pushService = null) {
     return null;
   }
 
+  async function getAchievements(userId) {
+    const userRows = await db.query(
+      'SELECT id, daily_goal_ml, timezone FROM users WHERE id = ? LIMIT 1',
+      [userId]
+    );
+    if (userRows.length === 0) throw new NotFoundError('Usuário não encontrado.');
+    const user = userRows[0];
+    const goalMl = Number(user.daily_goal_ml);
+    const tz = user.timezone || 'America/Sao_Paulo';
+    const todayKey = dateKeyInTimezone(new Date(), tz);
+    const year = Number(todayKey.slice(0, 4));
+
+    const [summaryRows, bottleRows, groupRows, unlockedRows] = await Promise.all([
+      db.query('SELECT consumed_date, total_ml, records_count FROM daily_summaries WHERE user_id = ?', [userId]),
+      db.query('SELECT id FROM bottles WHERE user_id = ? AND active = 1', [userId]),
+      db.query('SELECT id FROM group_members WHERE user_id = ? LIMIT 1', [userId]),
+      db.query('SELECT achievement_key, unlocked_at FROM user_achievements WHERE user_id = ?', [userId]),
+    ]);
+
+    const totalsMap = new Map();
+    let totalRecords = 0;
+    let anyGoalMet = false;
+    for (const row of summaryRows) {
+      const k = normalizeSqlDate(row.consumed_date);
+      const ml = Number(row.total_ml);
+      totalsMap.set(k, ml);
+      totalRecords += Number(row.records_count ?? 0);
+      if (ml >= goalMl) anyGoalMet = true;
+    }
+
+    const currentStreak = computeCurrentStreak(totalsMap, goalMl, todayKey);
+    const bestStreak = computeBestYearStreak(totalsMap, goalMl, year, todayKey);
+    const yearStats = computeYearStats(totalsMap, goalMl, year, todayKey);
+    const maxStreak = Math.max(currentStreak, bestStreak);
+
+    const unlockedConditions = new Map([
+      ['first_drop', totalRecords >= 1 || totalsMap.size >= 1],
+      ['first_goal', anyGoalMet || yearStats.goalDays >= 1],
+      ['streak_7', maxStreak >= 7],
+      ['streak_30', maxStreak >= 30],
+      ['first_bottle', bottleRows.length >= 1],
+      ['bottles_10', bottleRows.length >= 10],
+      ['first_group', groupRows.length >= 1],
+    ]);
+
+    const existingMap = new Map(
+      unlockedRows.map((r) => [r.achievement_key, new Date(r.unlocked_at).toISOString()])
+    );
+
+    for (const item of ACHIEVEMENTS_CATALOG) {
+      if (unlockedConditions.get(item.key) && !existingMap.has(item.key)) {
+        await db.query(
+          'INSERT IGNORE INTO user_achievements (user_id, achievement_key) VALUES (?, ?)',
+          [userId, item.key]
+        );
+        existingMap.set(item.key, new Date().toISOString());
+      }
+    }
+
+    return ACHIEVEMENTS_CATALOG.map((item) => ({
+      ...item,
+      unlocked: existingMap.has(item.key),
+      unlockedAt: existingMap.get(item.key) ?? null,
+    }));
+  }
+
   return {
     searchUsers,
-    followUser,
-    unfollowUser,
-    listFollowers,
-    listFollowing,
+    sendFriendRequest,
+    respondFriendRequest,
+    removeFriend,
+    listFriends,
     blockUser,
     getUserPublicProfile,
     getFriendsRanking,
+    getFriendsConsumptionForDate,
     getHomeHighlight,
-    sendTap,
-    muteTaps,
-    unmuteTaps,
     getAchievements,
   };
 }

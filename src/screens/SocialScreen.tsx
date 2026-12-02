@@ -11,9 +11,10 @@ import { EmptyState, ErrorRetry, SkeletonList } from '../components/StateViews';
 import { dayTotal, numberFormat, todayKey } from '../logic';
 import { colors } from '../theme';
 import { AppState, UserProfile } from '../types';
-import { GroupCompetitionSummary, GroupDetailModal } from './GroupDetailModal';
+import { GroupDetailModal } from './GroupDetailModal';
 
 type SubTab = 'friends' | 'groups' | 'competitions';
+type FriendshipStatus = 'none' | 'pending_sent' | 'pending_received' | 'friends';
 
 type FriendRankEntry = {
   position: number;
@@ -24,13 +25,16 @@ type FriendRankEntry = {
   goalMl: number;
   percentage: number;
   isMe: boolean;
+  diffFromMePct: number;
+  diffFromMeMl: number;
+  diffFromLeaderPct: number;
 };
 
 type SearchUserResult = {
   id: number;
   name: string;
   friendCode: string | null;
-  isFollowing: boolean;
+  friendshipStatus: FriendshipStatus;
 };
 
 type GroupItem = {
@@ -45,8 +49,7 @@ type UserSocialProfile = {
   id: number;
   name: string;
   friendCode: string | null;
-  isFollowing: boolean;
-  isTapMuted: boolean;
+  friendshipStatus: FriendshipStatus;
   privateProfile: boolean;
   today: { consumedMl: number; goalMl: number; percentage: number } | null;
 };
@@ -59,7 +62,12 @@ export type CompetitionListItem = {
   startDate: string;
   endDate: string;
   status: 'scheduled' | 'active' | 'finished';
+  totalDays?: number;
+  elapsedDays?: number;
+  daysRemaining?: number;
   myPosition: number | null;
+  advantageText?: string | null;
+  participantsCount?: number;
   winnerName?: string | null;
 };
 
@@ -72,7 +80,8 @@ type Props = {
   onOpenAuth: () => void;
   onOpenCompetition?: (compId: number) => void;
   onOpenCreateCompetition?: (presetGroupId?: number | null) => void;
-  onRefreshSocialRef?: React.MutableRefObject<(() => void) | null>;
+  onRefreshSocialRef?: React.MutableRefObject<(() => Promise<void> | void) | null>;
+  onChangedInbox?: () => void;
   onToast: (message: string) => void;
 };
 
@@ -93,15 +102,19 @@ export function SocialScreen({
   onOpenCompetition,
   onOpenCreateCompetition,
   onRefreshSocialRef,
+  onChangedInbox,
   onToast,
 }: Props) {
   const [subTab, setSubTab] = useState<SubTab>('friends');
   const [ranking, setRanking] = useState<FriendRankEntry[]>([]);
   const [myPosition, setMyPosition] = useState<number | null>(null);
+  const [advantageText, setAdvantageText] = useState<string | null>(null);
   const [hiddenByPrivacy, setHiddenByPrivacy] = useState(false);
   const [groups, setGroups] = useState<GroupItem[]>([]);
-  const [followersCount, setFollowersCount] = useState(0);
-  const [followingCount, setFollowingCount] = useState(0);
+  const [friendsCount, setFriendsCount] = useState(0);
+  const [friendsList, setFriendsList] = useState<
+    Array<{ id: number; name: string; friendCode: string | null }>
+  >([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -116,9 +129,8 @@ export function SocialScreen({
   const [selectedProfile, setSelectedProfile] = useState<UserSocialProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
 
-  // Listas seguidores/seguindo
-  const [followListMode, setFollowListMode] = useState<'followers' | 'following' | null>(null);
-  const [followList, setFollowList] = useState<Array<{ id: number; name: string; friendCode: string | null }>>([]);
+  // Lista de amigos
+  const [friendsModalOpen, setFriendsModalOpen] = useState(false);
 
   // Grupos
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -134,22 +146,26 @@ export function SocialScreen({
     setLoading(true);
     setError(null);
     try {
-      const [rankRes, groupsRes, followersRes, followingRes] = await Promise.all([
+      const [rankRes, groupsRes, friendsRes] = await Promise.all([
         apiRequest<{
           hiddenByPrivacy: boolean;
           myPosition: number | null;
+          advantageText: string | null;
           ranking: FriendRankEntry[];
         }>('/api/v1/social/ranking', { token }),
         apiRequest<{ groups: GroupItem[] }>('/api/v1/groups', { token }),
-        apiRequest<{ followers: Array<{ id: number }> }>('/api/v1/social/followers', { token }),
-        apiRequest<{ following: Array<{ id: number }> }>('/api/v1/social/following', { token }),
+        apiRequest<{ friends: Array<{ id: number; name: string; friendCode: string | null }> }>(
+          '/api/v1/social/friends',
+          { token }
+        ),
       ]);
       setRanking(rankRes.ranking);
       setMyPosition(rankRes.myPosition);
+      setAdvantageText(rankRes.advantageText ?? null);
       setHiddenByPrivacy(rankRes.hiddenByPrivacy);
       setGroups(groupsRes.groups);
-      setFollowersCount(followersRes.followers.length);
-      setFollowingCount(followingRes.following.length);
+      setFriendsList(friendsRes.friends);
+      setFriendsCount(friendsRes.friends.length);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Não foi possível carregar o Social.');
     } finally {
@@ -193,21 +209,50 @@ export function SocialScreen({
     }
   };
 
-  const toggleFollow = async (targetId: number, currentlyFollowing: boolean) => {
+  const handleFriendAction = async (targetId: number, currentStatus: FriendshipStatus) => {
     if (!token) return;
     try {
-      await apiRequest(`/api/v1/social/follow/${targetId}`, {
-        method: currentlyFollowing ? 'DELETE' : 'POST',
-        token,
-      });
-      setSearchResults((prev) =>
-        prev.map((u) => (u.id === targetId ? { ...u, isFollowing: !currentlyFollowing } : u))
-      );
-      if (selectedProfile && selectedProfile.id === targetId) {
-        setSelectedProfile({ ...selectedProfile, isFollowing: !currentlyFollowing });
+      if (currentStatus === 'none') {
+        const res = await apiRequest<{ status: FriendshipStatus }>(
+          `/api/v1/social/friends/request/${targetId}`,
+          { method: 'POST', token }
+        );
+        setSearchResults((prev) =>
+          prev.map((u) => (u.id === targetId ? { ...u, friendshipStatus: res.status } : u))
+        );
+        if (selectedProfile?.id === targetId) {
+          setSelectedProfile({ ...selectedProfile, friendshipStatus: res.status });
+        }
+        onToast(res.status === 'friends' ? 'Amizade confirmada!' : 'Pedido de amizade enviado!');
+      } else if (currentStatus === 'pending_received') {
+        await apiRequest(`/api/v1/social/friends/requests/${targetId}/respond`, {
+          method: 'POST',
+          token,
+          body: { accept: true },
+        });
+        setSearchResults((prev) =>
+          prev.map((u) => (u.id === targetId ? { ...u, friendshipStatus: 'friends' } : u))
+        );
+        if (selectedProfile?.id === targetId) {
+          setSelectedProfile({ ...selectedProfile, friendshipStatus: 'friends' });
+        }
+        onToast('Amizade aceita!');
+        onChangedInbox?.();
+        loadAll();
+      } else if (currentStatus === 'friends') {
+        await apiRequest(`/api/v1/social/friends/${targetId}`, {
+          method: 'DELETE',
+          token,
+        });
+        setSearchResults((prev) =>
+          prev.map((u) => (u.id === targetId ? { ...u, friendshipStatus: 'none' } : u))
+        );
+        if (selectedProfile?.id === targetId) {
+          setSelectedProfile({ ...selectedProfile, friendshipStatus: 'none' });
+        }
+        onToast('Amizade removida.');
+        loadAll();
       }
-      onToast(currentlyFollowing ? 'Deixou de seguir.' : 'Seguindo!');
-      loadAll();
     } catch (err) {
       onToast(err instanceof ApiError ? err.message : 'Não foi possível atualizar.');
     }
@@ -232,55 +277,16 @@ export function SocialScreen({
     }
   };
 
-  const handleSendTap = async (targetId: number) => {
-    if (!token) return;
-    try {
-      await apiRequest(`/api/v1/social/tap/${targetId}`, { method: 'POST', token });
-      onToast('Tapinha 💧 enviado!');
-    } catch (err) {
-      onToast(err instanceof ApiError ? err.message : 'Não foi possível enviar tapinha.');
-    }
-  };
-
-  const handleToggleTapMute = async (targetId: number, currentlyMuted: boolean) => {
-    if (!token) return;
-    try {
-      await apiRequest(`/api/v1/social/tap-mute/${targetId}`, {
-        method: currentlyMuted ? 'DELETE' : 'POST',
-        token,
-      });
-      if (selectedProfile) {
-        setSelectedProfile({ ...selectedProfile, isTapMuted: !currentlyMuted });
-      }
-      onToast(currentlyMuted ? 'Tapinhas reativados.' : 'Tapinhas deste usuário silenciados.');
-    } catch {
-      onToast('Falha ao atualizar silenciamento.');
-    }
-  };
-
   const handleBlock = async (targetId: number) => {
     if (!token) return;
     try {
       await apiRequest(`/api/v1/social/block/${targetId}`, { method: 'POST', token });
       setSelectedUserId(null);
       onToast('Usuário bloqueado.');
+      onChangedInbox?.();
       loadAll();
     } catch {
       onToast('Não foi possível bloquear.');
-    }
-  };
-
-  const openFollowList = async (mode: 'followers' | 'following') => {
-    if (!token) return;
-    setFollowListMode(mode);
-    setFollowList([]);
-    try {
-      const res = await apiRequest<
-        { followers?: typeof followList; following?: typeof followList }
-      >(`/api/v1/social/${mode}`, { token });
-      setFollowList((mode === 'followers' ? res.followers : res.following) ?? []);
-    } catch {
-      onToast('Erro ao carregar lista.');
     }
   };
 
@@ -346,7 +352,7 @@ export function SocialScreen({
           </View>
           <Text style={styles.inviteTitle}>Hidrate-se junto com amigos</Text>
           <Text style={styles.inviteText}>
-            Crie sua conta gratuita para seguir amigos, comparar seu ritmo em grupos e participar de competições semanais.
+            Crie sua conta gratuita para adicionar amigos, acompanhar grupos e participar de competições.
           </Text>
           <PressableScale onPress={onOpenAuth} activeScale={0.98} overlayRadius={14} style={{ width: '100%' }}>
             <LinearGradient
@@ -372,28 +378,29 @@ export function SocialScreen({
         <Text style={styles.title}>Social</Text>
       </View>
 
-      {/* Topo: Resumo do dia */}
       <LinearGradient
         colors={['#142631', '#101b25']}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         style={styles.summaryCard}
       >
-        <View style={styles.summaryCol}>
-          <Text style={styles.eyebrow}>SEU DIA</Text>
-          <Text style={styles.summaryBig}>{todayPct}% da meta</Text>
-          <Text style={styles.summarySub}>{numberFormat(todayMl)} ml hoje</Text>
+        <View style={styles.summaryTop}>
+          <View style={styles.summaryCol}>
+            <Text style={styles.eyebrow}>SEU DIA</Text>
+            <Text style={styles.summaryBig}>{todayPct}% da meta</Text>
+            <Text style={styles.summarySub}>{numberFormat(todayMl)} ml hoje</Text>
+          </View>
+          <View style={styles.summaryColRight}>
+            <Text style={styles.eyebrow}>POSIÇÃO</Text>
+            <Text style={styles.summaryBig}>
+              {hiddenByPrivacy ? 'Discreto' : myPosition ? `${myPosition}º` : '—'}
+            </Text>
+            <Text style={styles.summarySub}>entre amigos</Text>
+          </View>
         </View>
-        <View style={styles.summaryColRight}>
-          <Text style={styles.eyebrow}>POSIÇÃO</Text>
-          <Text style={styles.summaryBig}>
-            {hiddenByPrivacy ? 'Discreto' : myPosition ? `${myPosition}º` : '—'}
-          </Text>
-          <Text style={styles.summarySub}>entre amigos</Text>
-        </View>
+        {advantageText ? <Text style={styles.advantageBanner}>{advantageText}</Text> : null}
       </LinearGradient>
 
-      {/* Sub-abas */}
       <View style={styles.tabs}>
         {(
           [
@@ -425,11 +432,13 @@ export function SocialScreen({
           <View style={styles.friendsTopBar}>
             {user.friendCode ? (
               <PressableScale style={styles.friendCodeChip} onPress={handleCopyCode} activeScale={0.96}>
-                <Text style={styles.friendCodeLabel}>Seu código: </Text>
+                <Text style={styles.friendCodeLabel}>Código: </Text>
                 <Text style={styles.friendCodeValue}>{user.friendCode}</Text>
                 <CopyIcon size={13} color={colors.blue} />
               </PressableScale>
-            ) : <View />}
+            ) : (
+              <View />
+            )}
             <PressableScale
               style={styles.addFriendBtn}
               onPress={() => {
@@ -444,59 +453,73 @@ export function SocialScreen({
             </PressableScale>
           </View>
 
-          <View style={styles.followStatsRow}>
-            <PressableScale style={styles.followStatChip} onPress={() => openFollowList('followers')} activeScale={0.97}>
-              <Text style={styles.followStatNum}>{followersCount}</Text>
-              <Text style={styles.followStatText}>Seguidores</Text>
-            </PressableScale>
-            <PressableScale style={styles.followStatChip} onPress={() => openFollowList('following')} activeScale={0.97}>
-              <Text style={styles.followStatNum}>{followingCount}</Text>
-              <Text style={styles.followStatText}>Seguindo</Text>
-            </PressableScale>
-          </View>
+          <PressableScale
+            style={styles.friendsCountBar}
+            onPress={() => setFriendsModalOpen(true)}
+            activeScale={0.98}
+          >
+            <Text style={styles.followStatNum}>{friendsCount}</Text>
+            <Text style={styles.followStatText}>
+              {friendsCount === 1 ? 'amigo conectado · ver lista' : 'amigos conectados · ver lista'}
+            </Text>
+          </PressableScale>
 
           {loading ? (
             <SkeletonList count={3} height={64} />
           ) : ranking.length === 0 ? (
             <EmptyState
-              message="Adicione amigos pelo nome, e-mail ou código para comparar o dia."
+              message="Adicione amigos pelo nome, e-mail ou código. Quando eles aceitarem no sino de notificações, aparecem aqui."
               actionLabel="+ Adicionar amigo"
               onAction={() => setSearchOpen(true)}
             />
           ) : (
             <View style={styles.list}>
-              {ranking.map((entry) => (
-                <PressableScale
-                  key={entry.userId}
-                  style={[styles.rankRow, entry.isMe && styles.rankRowMe]}
-                  onPress={() => openUserProfile(entry.userId)}
-                  activeScale={0.98}
-                  overlayRadius={15}
-                >
-                  <Text style={styles.rankPos}>{entry.position}º</Text>
-                  <View style={styles.rankAvatar}>
-                    <Text style={styles.rankAvatarText}>{initials(entry.name)}</Text>
-                  </View>
-                  <View style={{ flex: 1, gap: 5 }}>
-                    <View style={styles.rankTopRow}>
-                      <Text style={styles.rankName} numberOfLines={1}>
-                        {entry.name}
-                        {entry.isMe ? ' (você)' : ''}
+              {ranking.map((entry) => {
+                const diffSub = entry.isMe
+                  ? entry.position === 1
+                    ? 'Líder do dia'
+                    : `${entry.diffFromLeaderPct}% atrás do 1º`
+                  : entry.diffFromMePct > 0
+                    ? `+${entry.diffFromMePct}% (${numberFormat(entry.diffFromMeMl)} ml) à sua frente`
+                    : entry.diffFromMePct < 0
+                      ? `${Math.abs(entry.diffFromMePct)}% atrás de você`
+                      : 'Empatado com você';
+                return (
+                  <PressableScale
+                    key={entry.userId}
+                    style={[styles.rankRow, entry.isMe && styles.rankRowMe]}
+                    onPress={() => openUserProfile(entry.userId)}
+                    activeScale={0.98}
+                    overlayRadius={15}
+                  >
+                    <Text style={styles.rankPos}>{entry.position}º</Text>
+                    <View style={styles.rankAvatar}>
+                      <Text style={styles.rankAvatarText}>{initials(entry.name)}</Text>
+                    </View>
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <View style={styles.rankTopRow}>
+                        <Text style={styles.rankName} numberOfLines={1}>
+                          {entry.name}
+                          {entry.isMe ? ' (você)' : ''}
+                        </Text>
+                        <Text style={styles.rankPct}>{entry.percentage}%</Text>
+                      </View>
+                      <View style={styles.track}>
+                        <View
+                          style={[
+                            styles.fill,
+                            { width: `${Math.min(100, entry.percentage)}%` },
+                            entry.isMe && { backgroundColor: colors.aqua },
+                          ]}
+                        />
+                      </View>
+                      <Text style={styles.summarySub}>
+                        {numberFormat(entry.consumedMl)} ml · {diffSub}
                       </Text>
-                      <Text style={styles.rankPct}>{entry.percentage}%</Text>
                     </View>
-                    <View style={styles.track}>
-                      <View
-                        style={[
-                          styles.fill,
-                          { width: `${Math.min(100, entry.percentage)}%` },
-                          entry.isMe && { backgroundColor: colors.aqua },
-                        ]}
-                      />
-                    </View>
-                  </View>
-                </PressableScale>
-              ))}
+                  </PressableScale>
+                );
+              })}
             </View>
           )}
         </View>
@@ -585,7 +608,7 @@ export function SocialScreen({
             <SkeletonList count={3} height={72} />
           ) : competitions.length === 0 ? (
             <EmptyState
-              message="Nenhuma competição cadastrada ainda."
+              message="Nenhuma competição ativa, agendada ou encerrada."
               actionLabel={onOpenCreateCompetition ? 'Criar competição' : undefined}
               onAction={onOpenCreateCompetition ? () => onOpenCreateCompetition(null) : undefined}
             />
@@ -620,6 +643,9 @@ export function SocialScreen({
                           {c.startDate} até {c.endDate}
                           {c.groupName ? ` · ${c.groupName}` : ''}
                         </Text>
+                        {c.advantageText ? (
+                          <Text style={styles.compAdvantage}>{c.advantageText}</Text>
+                        ) : null}
                       </View>
                       {c.myPosition ? <Text style={styles.rankPct}>{c.myPosition}º</Text> : null}
                     </PressableScale>
@@ -631,7 +657,7 @@ export function SocialScreen({
         </View>
       ) : null}
 
-      {/* Modal: Buscar e adicionar amigos */}
+      {/* Modal: Buscar e enviar pedido de amizade */}
       <ModalSheet visible={searchOpen} onClose={() => setSearchOpen(false)}>
         <Text style={styles.modalTitle}>Adicionar amigo</Text>
         <TextInput
@@ -650,23 +676,44 @@ export function SocialScreen({
           ) : searchResults.length === 0 ? (
             <EmptyState message="Nenhum usuário encontrado." />
           ) : (
-            searchResults.map((u) => (
-              <View key={u.id} style={styles.searchRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.rankName}>{u.name}</Text>
-                  {u.friendCode ? <Text style={styles.summarySub}>#{u.friendCode}</Text> : null}
+            searchResults.map((u) => {
+              const btnLabel =
+                u.friendshipStatus === 'friends'
+                  ? 'Amigos'
+                  : u.friendshipStatus === 'pending_sent'
+                    ? 'Solicitado'
+                    : u.friendshipStatus === 'pending_received'
+                      ? 'Aceitar'
+                      : 'Adicionar';
+              return (
+                <View key={u.id} style={styles.searchRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.rankName}>{u.name}</Text>
+                    {u.friendCode ? <Text style={styles.summarySub}>#{u.friendCode}</Text> : null}
+                  </View>
+                  <PressableScale
+                    style={[
+                      styles.followBtn,
+                      (u.friendshipStatus === 'friends' || u.friendshipStatus === 'pending_sent') &&
+                        styles.followingBtn,
+                    ]}
+                    disabled={u.friendshipStatus === 'pending_sent'}
+                    onPress={() => handleFriendAction(u.id, u.friendshipStatus)}
+                    activeScale={0.95}
+                  >
+                    <Text
+                      style={[
+                        styles.followBtnText,
+                        (u.friendshipStatus === 'friends' ||
+                          u.friendshipStatus === 'pending_sent') && { color: colors.muted },
+                      ]}
+                    >
+                      {btnLabel}
+                    </Text>
+                  </PressableScale>
                 </View>
-                <PressableScale
-                  style={[styles.followBtn, u.isFollowing && styles.followingBtn]}
-                  onPress={() => toggleFollow(u.id, u.isFollowing)}
-                  activeScale={0.95}
-                >
-                  <Text style={[styles.followBtnText, u.isFollowing && { color: colors.muted }]}>
-                    {u.isFollowing ? 'Seguindo' : 'Seguir'}
-                  </Text>
-                </PressableScale>
-              </View>
-            ))
+              );
+            })
           )}
         </View>
       </ModalSheet>
@@ -690,7 +737,7 @@ export function SocialScreen({
             </View>
 
             {selectedProfile.privateProfile ? (
-              <EmptyState message="Este perfil é visível apenas para seguidores." />
+              <EmptyState message="Este perfil é visível apenas para amigos." />
             ) : selectedProfile.today ? (
               <View style={styles.todayStatsBox}>
                 <Text style={styles.summarySub}>Consumo hoje</Text>
@@ -701,37 +748,31 @@ export function SocialScreen({
             ) : null}
 
             <PressableScale
-              onPress={() => toggleFollow(selectedProfile.id, selectedProfile.isFollowing)}
+              onPress={() =>
+                handleFriendAction(selectedProfile.id, selectedProfile.friendshipStatus)
+              }
+              disabled={selectedProfile.friendshipStatus === 'pending_sent'}
               activeScale={0.98}
             >
               <LinearGradient
                 colors={['#8cddff', '#53bcef']}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}
-                style={styles.primaryBtn}
+                style={[
+                  styles.primaryBtn,
+                  selectedProfile.friendshipStatus === 'pending_sent' && { opacity: 0.6 },
+                ]}
               >
                 <Text style={styles.primaryLabel}>
-                  {selectedProfile.isFollowing ? 'Deixar de seguir' : 'Seguir'}
+                  {selectedProfile.friendshipStatus === 'friends'
+                    ? 'Remover amigo'
+                    : selectedProfile.friendshipStatus === 'pending_sent'
+                      ? 'Pedido enviado'
+                      : selectedProfile.friendshipStatus === 'pending_received'
+                        ? 'Aceitar pedido'
+                        : 'Enviar pedido de amizade'}
                 </Text>
               </LinearGradient>
-            </PressableScale>
-
-            <PressableScale
-              style={styles.secondaryBtn}
-              onPress={() => handleSendTap(selectedProfile.id)}
-              activeScale={0.97}
-            >
-              <Text style={styles.secondaryBtnText}>Mandar tapinha 💧</Text>
-            </PressableScale>
-
-            <PressableScale
-              style={styles.secondaryBtn}
-              onPress={() => handleToggleTapMute(selectedProfile.id, selectedProfile.isTapMuted)}
-              activeScale={0.97}
-            >
-              <Text style={styles.secondaryBtnText}>
-                {selectedProfile.isTapMuted ? 'Permitir tapinhas' : 'Silenciar tapinhas'}
-              </Text>
             </PressableScale>
 
             <PressableScale
@@ -745,21 +786,19 @@ export function SocialScreen({
         )}
       </ModalSheet>
 
-      {/* Modal: Seguidores / Seguindo */}
-      <ModalSheet visible={followListMode !== null} onClose={() => setFollowListMode(null)}>
-        <Text style={styles.modalTitle}>
-          {followListMode === 'followers' ? 'Seguidores' : 'Seguindo'}
-        </Text>
-        {followList.length === 0 ? (
-          <EmptyState message="Nenhum usuário nesta lista." />
+      {/* Modal: Lista de amigos */}
+      <ModalSheet visible={friendsModalOpen} onClose={() => setFriendsModalOpen(false)}>
+        <Text style={styles.modalTitle}>Amigos ({friendsList.length})</Text>
+        {friendsList.length === 0 ? (
+          <EmptyState message="Nenhum amigo adicionado ainda." />
         ) : (
           <View style={styles.list}>
-            {followList.map((u) => (
+            {friendsList.map((u) => (
               <PressableScale
                 key={u.id}
                 style={styles.searchRow}
                 onPress={() => {
-                  setFollowListMode(null);
+                  setFriendsModalOpen(false);
                   openUserProfile(u.id);
                 }}
                 activeScale={0.98}
@@ -778,14 +817,14 @@ export function SocialScreen({
         <TextInput
           value={newGroupName}
           onChangeText={setNewGroupName}
-          placeholder="Nome do grupo (ex: UNIFACISA)"
+          placeholder="Nome do grupo (ex: Clube da Água)"
           placeholderTextColor={colors.navInactive}
           style={styles.modalInput}
         />
         <TextInput
           value={newGroupCode}
           onChangeText={setNewGroupCode}
-          placeholder="Código de convite (opcional, ex: UNIFACISA-2026)"
+          placeholder="Código de convite (opcional, ex: AGUA-2026)"
           placeholderTextColor={colors.navInactive}
           style={[styles.modalInput, { marginTop: 10 }]}
           autoCapitalize="characters"
@@ -804,7 +843,7 @@ export function SocialScreen({
         <TextInput
           value={joinCode}
           onChangeText={setJoinCode}
-          placeholder="Ex: UNIFACISA-2026"
+          placeholder="Ex: AGUA-2026"
           placeholderTextColor={colors.navInactive}
           style={styles.modalInput}
           autoCapitalize="characters"
@@ -822,16 +861,6 @@ export function SocialScreen({
         groupId={selectedGroupId}
         token={token}
         myUserId={user.id}
-        competitions={competitions
-          .filter((c) => c.groupId === selectedGroupId)
-          .map((c) => ({
-            id: c.id,
-            title: c.title,
-            startDate: c.startDate,
-            endDate: c.endDate,
-            status: c.status,
-            myPosition: c.myPosition,
-          }))}
         onClose={() => setSelectedGroupId(null)}
         onChanged={loadAll}
         onOpenCompetition={onOpenCompetition}
@@ -897,13 +926,16 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   summaryCard: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     padding: 16,
     borderRadius: 20,
     borderWidth: 1,
     borderColor: colors.line,
     marginBottom: 14,
+    gap: 10,
+  },
+  summaryTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
   },
   summaryCol: {
     gap: 3,
@@ -911,6 +943,14 @@ const styles = StyleSheet.create({
   summaryColRight: {
     alignItems: 'flex-end',
     gap: 3,
+  },
+  advantageBanner: {
+    color: colors.aqua,
+    fontSize: 13,
+    fontWeight: '700',
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
   },
   eyebrow: {
     color: colors.muted,
@@ -998,12 +1038,7 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '800',
   },
-  followStatsRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  followStatChip: {
-    flex: 1,
+  friendsCountBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1132,6 +1167,12 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
     marginTop: 4,
   },
+  compAdvantage: {
+    color: colors.aqua,
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 2,
+  },
   modalTitle: {
     color: colors.text,
     fontSize: 20,
@@ -1200,20 +1241,6 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
     backgroundColor: colors.surface,
     gap: 3,
-  },
-  secondaryBtn: {
-    minHeight: 48,
-    borderRadius: 13,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  secondaryBtnText: {
-    color: colors.text,
-    fontSize: 14.5,
-    fontWeight: '700',
   },
   blockBtn: {
     minHeight: 46,

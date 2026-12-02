@@ -62,7 +62,6 @@ export function createDefaultReminderSettings(): ReminderSettings {
     },
     custom: [],
     socialPush: {
-      tap: false,
       groupInvite: true,
       competition: false,
       weeklySummary: false,

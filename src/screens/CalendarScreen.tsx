@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
-import { ChevronLeftIcon, ChevronRightIcon } from '../components/Icons';
+import { apiRequest } from '../api/client';
+import { ChevronLeftIcon, ChevronRightIcon, TrophyIcon } from '../components/Icons';
 import { PressableScale } from '../components/PressableScale';
 import {
   compactVolume,
@@ -17,6 +18,7 @@ import {
 } from '../logic';
 import { colors } from '../theme';
 import { AppState } from '../types';
+import type { CompetitionListItem } from './SocialScreen';
 
 type Status = 'above' | 'below' | 'average' | 'none';
 
@@ -25,9 +27,28 @@ type DayCell = {
   day: number;
   isFuture: boolean;
   hasRecord: boolean;
+  hasCompetition: boolean;
   amount: number;
   status: Status;
   volume: string;
+};
+
+type CalendarDayFriend = {
+  userId: number;
+  name: string;
+  friendCode: string | null;
+  consumedMl: number;
+  goalMl: number;
+  percentage: number;
+  diffMlFromMe: number;
+};
+
+type Props = {
+  state: AppState;
+  token?: string | null;
+  competitions?: CompetitionListItem[];
+  onOpenCompetition?: (competitionId: number) => void;
+  refreshNonce?: number;
 };
 
 const WEEKDAYS = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
@@ -39,9 +60,54 @@ const DOT_COLORS: Record<Status, string> = {
   none: 'transparent',
 };
 
-export function CalendarScreen({ state }: { state: AppState }) {
+const STATUS_LABELS: Record<CompetitionListItem['status'], string> = {
+  active: 'Ativa',
+  scheduled: 'Agendada',
+  finished: 'Encerrada',
+};
+
+function formatShortDate(dateStr: string): string {
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return dateStr;
+  return `${parts[2]}/${parts[1]}`;
+}
+
+export function CalendarScreen({
+  state,
+  token,
+  competitions = [],
+  onOpenCompetition,
+  refreshNonce = 0,
+}: Props) {
   const [viewedMonth, setViewedMonth] = useState(monthStart);
   const [selectedKey, setSelectedKey] = useState(() => todayKey());
+  const [dayFriends, setDayFriends] = useState<CalendarDayFriend[]>([]);
+  const [friendsLoading, setFriendsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!token) {
+      setDayFriends([]);
+      return;
+    }
+    let cancelled = false;
+    setFriendsLoading(true);
+    apiRequest<{ friends: CalendarDayFriend[] }>(
+      `/api/v1/social/calendar-day?date=${encodeURIComponent(selectedKey)}`,
+      { token }
+    )
+      .then((res) => {
+        if (!cancelled) setDayFriends(res.friends ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setDayFriends([]);
+      })
+      .finally(() => {
+        if (!cancelled) setFriendsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, selectedKey, refreshNonce]);
 
   const year = viewedMonth.getFullYear();
   const month = viewedMonth.getMonth();
@@ -69,6 +135,7 @@ export function CalendarScreen({ state }: { state: AppState }) {
       const key = dateKey(new Date(year, month, day, 12));
       const isFuture = key > today;
       const hasRecord = totals.has(key) && !isFuture;
+      const hasCompetition = competitions.some((c) => c.startDate <= key && key <= c.endDate);
       const amount = totals.get(key) ?? 0;
       let status: Status = 'none';
       if (hasRecord && monthAverage > 0) {
@@ -80,6 +147,7 @@ export function CalendarScreen({ state }: { state: AppState }) {
         day,
         isFuture,
         hasRecord,
+        hasCompetition,
         amount,
         status,
         volume: hasRecord ? compactVolume(amount) : '',
@@ -92,7 +160,18 @@ export function CalendarScreen({ state }: { state: AppState }) {
       builtWeeks.push(cells.slice(index, index + 7));
     }
     return { entries: monthEntries, average: monthAverage, weeks: builtWeeks };
-  }, [state.records, year, month, today]);
+  }, [state.records, competitions, year, month, today]);
+
+  const monthStartKey = dateKey(first);
+  const monthEndKey = dateKey(last);
+  const monthCompetitions = useMemo(
+    () => competitions.filter((c) => c.startDate <= monthEndKey && c.endDate >= monthStartKey),
+    [competitions, monthStartKey, monthEndKey]
+  );
+  const selectedDayCompetitions = useMemo(
+    () => competitions.filter((c) => c.startDate <= selectedKey && selectedKey <= c.endDate),
+    [competitions, selectedKey]
+  );
 
   const monthSum = entries.reduce((total, entry) => total + entry[1], 0);
 
@@ -189,17 +268,20 @@ export function CalendarScreen({ state }: { state: AppState }) {
                     <Text style={styles.dayVolume} numberOfLines={1}>
                       {cell.volume}
                     </Text>
-                    <View
-                      style={[
-                        styles.dayDot,
-                        {
-                          backgroundColor: cell.hasRecord
-                            ? DOT_COLORS[cell.status]
-                            : 'transparent',
-                        },
-                        cell.hasRecord && cell.status === 'above' ? styles.dayDotGlow : null,
-                      ]}
-                    />
+                    <View style={styles.dayIndicators}>
+                      <View
+                        style={[
+                          styles.dayDot,
+                          {
+                            backgroundColor: cell.hasRecord
+                              ? DOT_COLORS[cell.status]
+                              : 'transparent',
+                          },
+                          cell.hasRecord && cell.status === 'above' ? styles.dayDotGlow : null,
+                        ]}
+                      />
+                      {cell.hasCompetition ? <View style={styles.compDot} /> : null}
+                    </View>
                   </PressableScale>
                 ) : (
                   <View key={`blank-${weekIndex}-${cellIndex}`} style={styles.dayBlank} />
@@ -220,6 +302,12 @@ export function CalendarScreen({ state }: { state: AppState }) {
               <Text style={styles.legendText}>{item.label}</Text>
             </View>
           ))}
+          {competitions.length > 0 ? (
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: colors.blue }]} />
+              <Text style={styles.legendText}>Competição</Text>
+            </View>
+          ) : null}
         </View>
       </View>
 
@@ -245,6 +333,85 @@ export function CalendarScreen({ state }: { state: AppState }) {
         </Text>
         <Text style={styles.selectedComparison}>{comparison}</Text>
       </View>
+
+      {token ? (
+        <View style={styles.sectionCard}>
+          <Text style={styles.sectionTitle}>Amigos neste dia</Text>
+          {friendsLoading ? (
+            <ActivityIndicator color={colors.blue} style={{ marginVertical: 10 }} />
+          ) : dayFriends.length === 0 ? (
+            <Text style={styles.sectionEmpty}>
+              Adicione amigos na aba Social para ver quanto beberam neste dia.
+            </Text>
+          ) : (
+            <View style={styles.list}>
+              {dayFriends.map((friend) => {
+                const diffLabel =
+                  friend.diffMlFromMe > 0
+                    ? `+${numberFormat(friend.diffMlFromMe)} ml à frente`
+                    : friend.diffMlFromMe < 0
+                    ? `${numberFormat(Math.abs(friend.diffMlFromMe))} ml atrás`
+                    : 'Empatados';
+                const diffColor =
+                  friend.diffMlFromMe > 0
+                    ? colors.good
+                    : friend.diffMlFromMe < 0
+                    ? colors.average
+                    : colors.muted;
+                return (
+                  <View key={friend.userId} style={styles.friendRow}>
+                    <View style={styles.friendInfo}>
+                      <Text style={styles.friendName}>{friend.name}</Text>
+                      <Text style={styles.friendMeta}>
+                        {numberFormat(friend.consumedMl)} ml • {friend.percentage}% da meta
+                      </Text>
+                    </View>
+                    <Text style={[styles.friendDiff, { color: diffColor }]}>{diffLabel}</Text>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+      ) : null}
+
+      {monthCompetitions.length > 0 ? (
+        <View style={styles.sectionCard}>
+          <Text style={styles.sectionTitle}>
+            {selectedDayCompetitions.length > 0
+              ? 'Competições neste dia e mês'
+              : 'Competições no mês'}
+          </Text>
+          <View style={styles.list}>
+            {monthCompetitions.map((comp) => {
+              const coversSelected = comp.startDate <= selectedKey && selectedKey <= comp.endDate;
+              return (
+                <PressableScale
+                  key={comp.id}
+                  style={[styles.compRow, coversSelected && styles.compRowActive]}
+                  onPress={() => onOpenCompetition?.(comp.id)}
+                  activeScale={0.98}
+                >
+                  <View style={styles.compIcon}>
+                    <TrophyIcon size={16} color={colors.blue} />
+                  </View>
+                  <View style={styles.friendInfo}>
+                    <Text style={styles.friendName}>{comp.title}</Text>
+                    <Text style={styles.friendMeta}>
+                      {STATUS_LABELS[comp.status]} • {formatShortDate(comp.startDate)} –{' '}
+                      {formatShortDate(comp.endDate)}
+                      {comp.myPosition ? ` • ${comp.myPosition}º lugar` : ''}
+                    </Text>
+                    {comp.advantageText ? (
+                      <Text style={styles.compAdvantage}>{comp.advantageText}</Text>
+                    ) : null}
+                  </View>
+                </PressableScale>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -357,10 +524,21 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '600',
   },
+  dayIndicators: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   dayDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
+  },
+  compDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.blue,
   },
   dayDotGlow: {
     shadowColor: colors.good,
@@ -436,5 +614,81 @@ const styles = StyleSheet.create({
     marginTop: 4,
     color: colors.muted,
     fontSize: 13,
+  },
+  sectionCard: {
+    marginTop: 12,
+    padding: 16,
+    borderRadius: 17,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+  },
+  sectionTitle: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '800',
+    marginBottom: 10,
+  },
+  sectionEmpty: {
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  list: {
+    gap: 8,
+  },
+  friendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    padding: 11,
+    borderRadius: 12,
+    backgroundColor: colors.surface2,
+  },
+  friendInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  friendName: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  friendMeta: {
+    color: colors.muted,
+    fontSize: 12,
+  },
+  friendDiff: {
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'right',
+  },
+  compRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    backgroundColor: colors.surface2,
+  },
+  compRowActive: {
+    borderColor: 'rgba(104, 211, 255, 0.35)',
+  },
+  compIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: 'rgba(104, 211, 255, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compAdvantage: {
+    color: colors.blue,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 2,
   },
 });

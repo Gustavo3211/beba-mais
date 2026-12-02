@@ -13,6 +13,7 @@ import { Bottle } from '../types';
 type Props = {
   visible: boolean;
   bottles: Bottle[];
+  initialBottle?: Bottle | null;
   onClose: () => void;
   onLogTap: (amountMl: number, bottle: Bottle) => void;
   onRegisterTag: (tagUid?: string) => void;
@@ -22,6 +23,7 @@ type Props = {
 export function PhoneTapModal({
   visible,
   bottles,
+  initialBottle = null,
   onClose,
   onLogTap,
   onRegisterTag,
@@ -37,6 +39,9 @@ export function PhoneTapModal({
       setCustomMl('');
       setError('');
       return;
+    }
+    if (initialBottle) {
+      setSelectedBottle(initialBottle);
     }
 
     const provider = getNfcProvider();

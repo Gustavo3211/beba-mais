@@ -30,7 +30,7 @@ function createInMemoryDb() {
         id: 1,
         code: 'BEBA-B700',
         name: 'Bebedouro Inteligente Central',
-        location: 'UNIFACISA - Bloco Principal',
+        location: 'Bloco Principal',
         api_key_hash: hashDeviceKey('dev-fountain-secret-b700'),
         is_active: 1,
         last_heartbeat_at: null,

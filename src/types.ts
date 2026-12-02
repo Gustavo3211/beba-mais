@@ -110,7 +110,6 @@ export type CustomReminder = {
 };
 
 export type SocialPushSettings = {
-  tap: boolean;
   groupInvite: boolean;
   competition: boolean;
   weeklySummary: boolean;

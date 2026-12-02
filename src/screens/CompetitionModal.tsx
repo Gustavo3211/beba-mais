@@ -3,11 +3,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ApiError, apiRequest } from '../api/client';
-import { CheckIcon, PencilIcon, TrophyIcon } from '../components/Icons';
+import { CheckIcon, PencilIcon, TrashIcon, TrophyIcon } from '../components/Icons';
 import { ModalSheet } from '../components/ModalSheet';
 import { PressableScale } from '../components/PressableScale';
 import { EmptyState, ErrorRetry, SkeletonList } from '../components/StateViews';
-import { dateKey, shiftDate } from '../logic';
+import { dateKey, litresFormat, numberFormat, shiftDate } from '../logic';
 import { colors } from '../theme';
 
 type ScoreEntry = {
@@ -16,6 +16,12 @@ type ScoreEntry = {
   name: string;
   avgPercentage: number;
   goalDays: number;
+  totalMl: number;
+  avgMlPerDay: number;
+  todayMl: number;
+  todayPct: number;
+  diffFromLeaderPct: number;
+  diffFromMePct: number;
 };
 
 type CompetitionDetail = {
@@ -27,11 +33,16 @@ type CompetitionDetail = {
   startDate: string;
   endDate: string;
   status: 'scheduled' | 'active' | 'finished';
+  totalDays: number;
+  elapsedDays: number;
   daysRemaining: number;
   frozen: boolean;
   isCreator: boolean;
   canEdit: boolean;
+  myPosition: number | null;
+  advantageText: string | null;
   winner: ScoreEntry | null;
+  pendingParticipants: Array<{ userId: number; name: string; friendCode: string | null }>;
   scoreboard: ScoreEntry[];
 };
 
@@ -63,7 +74,6 @@ export function CompetitionModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Formulário criar/editar
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -79,12 +89,12 @@ export function CompetitionModal({
     try {
       const [gRes, fRes] = await Promise.all([
         apiRequest<{ groups: Array<{ id: number; name: string }> }>('/api/v1/groups', { token }),
-        apiRequest<{ following: Array<{ id: number; name: string }> }>('/api/v1/social/following', {
+        apiRequest<{ friends: Array<{ id: number; name: string }> }>('/api/v1/social/friends', {
           token,
         }),
       ]);
       setGroups(gRes.groups);
-      setFriends(fRes.following);
+      setFriends(fRes.friends);
     } catch {
       // ignore
     }
@@ -177,7 +187,7 @@ export function CompetitionModal({
             participantIds: groupId ? [] : selectedFriends,
           },
         });
-        onToast('Competição criada!');
+        onToast('Competição criada! Os convidados receberam o convite no sino.');
         onSaved();
         onClose();
       } else if (mode === 'edit' && detail) {
@@ -201,6 +211,26 @@ export function CompetitionModal({
     }
   };
 
+  const handleDelete = async () => {
+    if (!token || !detail || busy) return;
+    setBusy(true);
+    try {
+      await apiRequest(`/api/v1/competitions/${detail.id}`, { method: 'DELETE', token });
+      onToast('Competição excluída.');
+      onSaved();
+      onClose();
+    } catch {
+      onToast('Não foi possível excluir a competição.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const progressRatio =
+    detail && detail.totalDays > 0
+      ? Math.min(100, Math.round((detail.elapsedDays / detail.totalDays) * 100))
+      : 0;
+
   return (
     <ModalSheet visible={visible} onClose={onClose}>
       <View style={styles.head}>
@@ -211,9 +241,16 @@ export function CompetitionModal({
               ? 'Editar competição'
               : detail?.title ?? 'Competição'}
         </Text>
-        <PressableScale style={styles.closeBtn} onPress={onClose} activeScale={0.9} overlayRadius={13}>
-          <Text style={styles.closeLabel}>×</Text>
-        </PressableScale>
+        <View style={styles.headRight}>
+          {mode === 'detail' && detail ? (
+            <PressableScale style={styles.refreshBtn} onPress={loadDetail} activeScale={0.95}>
+              <Text style={styles.refreshText}>Atualizar</Text>
+            </PressableScale>
+          ) : null}
+          <PressableScale style={styles.closeBtn} onPress={onClose} activeScale={0.9} overlayRadius={13}>
+            <Text style={styles.closeLabel}>×</Text>
+          </PressableScale>
+        </View>
       </View>
 
       {mode === 'detail' ? (
@@ -224,24 +261,34 @@ export function CompetitionModal({
         ) : detail ? (
           <View style={styles.section}>
             <View style={styles.metaCard}>
-              <View style={{ flex: 1, gap: 3 }}>
-                <Text style={styles.metaPeriod}>
-                  {detail.startDate} até {detail.endDate}
-                  {detail.groupName ? ` · ${detail.groupName}` : ''}
-                </Text>
-                <Text style={styles.metaCountdown}>
-                  {detail.status === 'finished'
-                    ? 'Encerrada · Placar congelado'
-                    : detail.status === 'scheduled'
-                      ? `Começa em ${detail.daysRemaining} ${detail.daysRemaining === 1 ? 'dia' : 'dias'}`
-                      : `Termina em ${detail.daysRemaining} ${detail.daysRemaining === 1 ? 'dia' : 'dias'}`}
-                </Text>
+              <View style={styles.metaTop}>
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text style={styles.metaPeriod}>
+                    {detail.startDate} até {detail.endDate}
+                    {detail.groupName ? ` · ${detail.groupName}` : ''}
+                  </Text>
+                  <Text style={styles.metaCountdown}>
+                    {detail.status === 'finished'
+                      ? 'Encerrada · Placar congelado'
+                      : detail.status === 'scheduled'
+                        ? `Agendada · começa em ${detail.daysRemaining} ${detail.daysRemaining === 1 ? 'dia' : 'dias'}`
+                        : `Dia ${detail.elapsedDays} de ${detail.totalDays} · termina em ${detail.daysRemaining} ${detail.daysRemaining === 1 ? 'dia' : 'dias'}`}
+                  </Text>
+                </View>
+                {detail.canEdit ? (
+                  <PressableScale style={styles.editChip} onPress={openEdit} activeScale={0.95}>
+                    <PencilIcon size={14} color={colors.blue} />
+                    <Text style={styles.editChipText}>Editar</Text>
+                  </PressableScale>
+                ) : null}
               </View>
-              {detail.canEdit ? (
-                <PressableScale style={styles.editChip} onPress={openEdit} activeScale={0.95}>
-                  <PencilIcon size={14} color={colors.blue} />
-                  <Text style={styles.editChipText}>Editar</Text>
-                </PressableScale>
+
+              <View style={styles.periodTrack}>
+                <View style={[styles.periodFill, { width: `${progressRatio}%` }]} />
+              </View>
+
+              {detail.advantageText ? (
+                <Text style={styles.advantageText}>{detail.advantageText}</Text>
               ) : null}
             </View>
 
@@ -258,16 +305,33 @@ export function CompetitionModal({
               </View>
             ) : null}
 
-            <Text style={styles.sectionTitle}>Placar (média % da meta)</Text>
+            <Text style={styles.sectionTitle}>Placar ({detail.scoreboard.length})</Text>
             {detail.scoreboard.length === 0 ? (
               <EmptyState message="Nenhum participante visível." />
             ) : (
               <View style={styles.list}>
                 {detail.scoreboard.map((entry) => {
                   const isMe = entry.userId === myUserId;
+                  const diffLabel = isMe
+                    ? entry.position === 1
+                      ? 'Líder'
+                      : `${entry.diffFromLeaderPct}% atrás do 1º`
+                    : entry.diffFromMePct > 0
+                      ? `+${entry.diffFromMePct}% à sua frente`
+                      : entry.diffFromMePct < 0
+                        ? `${Math.abs(entry.diffFromMePct)}% atrás de você`
+                        : 'Empatado com você';
                   return (
                     <View key={entry.userId} style={[styles.scoreRow, isMe && styles.scoreRowMe]}>
-                      <Text style={styles.scorePos}>{entry.position}º</Text>
+                      <View
+                        style={[
+                          styles.posBadge,
+                          entry.position === 1 && styles.posFirst,
+                          entry.position === 2 && styles.posSecond,
+                        ]}
+                      >
+                        <Text style={styles.scorePos}>{entry.position}º</Text>
+                      </View>
                       <View style={{ flex: 1, gap: 4 }}>
                         <View style={styles.scoreTop}>
                           <Text style={styles.scoreName}>
@@ -285,15 +349,40 @@ export function CompetitionModal({
                             ]}
                           />
                         </View>
-                        <Text style={styles.goalDaysText}>
-                          {entry.goalDays} {entry.goalDays === 1 ? 'dia' : 'dias'} na meta
-                        </Text>
+                        <View style={styles.metricsRow}>
+                          <Text style={styles.goalDaysText}>
+                            {entry.goalDays}d na meta · {litresFormat(entry.totalMl)} L · {numberFormat(entry.avgMlPerDay)} ml/dia
+                          </Text>
+                        </View>
+                        <Text style={styles.diffTag}>{diffLabel}</Text>
                       </View>
                     </View>
                   );
                 })}
               </View>
             )}
+
+            {detail.pendingParticipants.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.sectionTitle}>
+                  Convites pendentes ({detail.pendingParticipants.length})
+                </Text>
+                <View style={styles.chipsWrap}>
+                  {detail.pendingParticipants.map((p) => (
+                    <View key={p.userId} style={styles.pendingChip}>
+                      <Text style={styles.pendingChipText}>{p.name}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            {detail.isCreator ? (
+              <PressableScale style={styles.deleteBtn} onPress={handleDelete} activeScale={0.97}>
+                <TrashIcon size={16} color="#f87171" />
+                <Text style={styles.deleteText}>Excluir competição</Text>
+              </PressableScale>
+            ) : null}
           </View>
         ) : null
       ) : (
@@ -349,55 +438,65 @@ export function CompetitionModal({
 
           {mode === 'create' ? (
             <>
-              <Text style={styles.label}>Grupo (opcional)</Text>
-              <View style={styles.chipsWrap}>
-                <PressableScale
-                  style={[styles.choiceChip, groupId === null && styles.choiceChipActive]}
-                  onPress={() => setGroupId(null)}
-                  activeScale={0.95}
-                >
-                  <Text style={[styles.choiceText, groupId === null && styles.choiceTextActive]}>
-                    Só amigos escolhidos
-                  </Text>
-                </PressableScale>
-                {groups.map((g) => {
-                  const active = groupId === g.id;
-                  return (
+              {groups.length > 0 ? (
+                <>
+                  <Text style={styles.label}>Participantes</Text>
+                  <View style={styles.chipsWrap}>
                     <PressableScale
-                      key={g.id}
-                      style={[styles.choiceChip, active && styles.choiceChipActive]}
-                      onPress={() => setGroupId(g.id)}
+                      style={[styles.choiceChip, groupId === null && styles.choiceChipActive]}
+                      onPress={() => setGroupId(null)}
                       activeScale={0.95}
                     >
-                      <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
-                        {g.name}
+                      <Text style={[styles.choiceText, groupId === null && styles.choiceTextActive]}>
+                        Escolher amigos
                       </Text>
                     </PressableScale>
-                  );
-                })}
-              </View>
-
-              {groupId === null && friends.length > 0 ? (
-                <>
-                  <Text style={styles.label}>Convidar amigos</Text>
-                  <View style={styles.chipsWrap}>
-                    {friends.map((f) => {
-                      const active = selectedFriends.includes(f.id);
+                    {groups.map((g) => {
+                      const active = groupId === g.id;
                       return (
                         <PressableScale
-                          key={f.id}
+                          key={g.id}
                           style={[styles.choiceChip, active && styles.choiceChipActive]}
-                          onPress={() => toggleFriend(f.id)}
+                          onPress={() => setGroupId(g.id)}
                           activeScale={0.95}
                         >
-                          {active ? <CheckIcon size={13} color={colors.blue} /> : null}
                           <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
-                            {f.name}
+                            Grupo: {g.name}
                           </Text>
                         </PressableScale>
                       );
                     })}
                   </View>
+                </>
+              ) : null}
+
+              {groupId === null ? (
+                <>
+                  <Text style={styles.label}>Convidar amigos</Text>
+                  {friends.length === 0 ? (
+                    <Text style={styles.metaPeriod}>
+                      Você ainda não tem amigos adicionados. Você pode criar mesmo assim ou adicionar amigos na aba Social primeiro.
+                    </Text>
+                  ) : (
+                    <View style={styles.chipsWrap}>
+                      {friends.map((f) => {
+                        const active = selectedFriends.includes(f.id);
+                        return (
+                          <PressableScale
+                            key={f.id}
+                            style={[styles.choiceChip, active && styles.choiceChipActive]}
+                            onPress={() => toggleFriend(f.id)}
+                            activeScale={0.95}
+                          >
+                            {active ? <CheckIcon size={13} color={colors.blue} /> : null}
+                            <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
+                              {f.name}
+                            </Text>
+                          </PressableScale>
+                        );
+                      })}
+                    </View>
+                  )}
                 </>
               ) : null}
             </>
@@ -435,11 +534,29 @@ const styles = StyleSheet.create({
     gap: 10,
     marginBottom: 14,
   },
+  headRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   title: {
     color: colors.text,
     fontSize: 20,
     fontWeight: '800',
     flex: 1,
+  },
+  refreshBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 11,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+  },
+  refreshText: {
+    color: colors.blue,
+    fontSize: 12.5,
+    fontWeight: '700',
   },
   closeBtn: {
     width: 44,
@@ -460,14 +577,17 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   metaCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
     padding: 13,
     borderRadius: 15,
     borderWidth: 1,
     borderColor: colors.line,
     backgroundColor: colors.surface,
+    gap: 9,
+  },
+  metaTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   metaPeriod: {
     color: colors.muted,
@@ -477,6 +597,22 @@ const styles = StyleSheet.create({
     color: colors.blue,
     fontSize: 14.5,
     fontWeight: '800',
+  },
+  periodTrack: {
+    height: 5,
+    borderRadius: 99,
+    backgroundColor: colors.progressTrack,
+    overflow: 'hidden',
+  },
+  periodFill: {
+    height: '100%',
+    borderRadius: 99,
+    backgroundColor: colors.aqua,
+  },
+  advantageText: {
+    color: colors.aqua,
+    fontSize: 13,
+    fontWeight: '700',
   },
   editChip: {
     flexDirection: 'row',
@@ -541,11 +677,24 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(94, 234, 212, 0.45)',
     backgroundColor: 'rgba(94, 234, 212, 0.08)',
   },
+  posBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  posFirst: {
+    backgroundColor: 'rgba(94, 234, 212, 0.2)',
+  },
+  posSecond: {
+    backgroundColor: 'rgba(114, 208, 250, 0.18)',
+  },
   scorePos: {
     color: colors.blue,
-    fontSize: 15,
+    fontSize: 13.5,
     fontWeight: '800',
-    width: 28,
   },
   scoreTop: {
     flexDirection: 'row',
@@ -572,9 +721,47 @@ const styles = StyleSheet.create({
     borderRadius: 99,
     backgroundColor: colors.blue,
   },
+  metricsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
   goalDaysText: {
     color: colors.muted,
     fontSize: 11.5,
+  },
+  diffTag: {
+    color: colors.aqua,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  pendingChip: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+  },
+  pendingChipText: {
+    color: colors.muted,
+    fontSize: 12,
+  },
+  deleteBtn: {
+    minHeight: 46,
+    marginTop: 4,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(248, 113, 113, 0.28)',
+    backgroundColor: 'rgba(248, 113, 113, 0.08)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  deleteText: {
+    color: '#fca5a5',
+    fontSize: 14,
+    fontWeight: '700',
   },
   label: {
     color: colors.muted,

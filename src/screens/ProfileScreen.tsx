@@ -35,7 +35,6 @@ type Props = {
   state: AppState;
   user: UserProfile | null;
   bottleCount?: number;
-  freezeAvailable?: boolean;
   onToast: (message: string) => void;
   onOpenAuth: () => void;
   onLogout: (goToOffline?: boolean) => Promise<void>;
@@ -60,7 +59,6 @@ export function ProfileScreen({
   state,
   user,
   bottleCount = 0,
-  freezeAvailable = true,
   onToast,
   onOpenAuth,
   onLogout,
@@ -209,7 +207,7 @@ export function ProfileScreen({
   const navRows = [
     {
       label: 'Minhas garrafas',
-      hint: bottleCount > 0 ? `${bottleCount} cadastrada(s)` : 'Tags NFC e capacidades',
+      hint: bottleCount > 0 ? `${bottleCount} cadastrada(s) · toque para registrar ou editar` : 'Cadastrar tags NFC e registrar por garrafa',
       Icon: BottleIcon,
       onPress: onOpenBottles,
       requiresAuth: false,
@@ -297,9 +295,6 @@ export function ProfileScreen({
               <Text style={styles.metaChipValue}>
                 {currentStreak} {currentStreak === 1 ? 'dia' : 'dias'}
               </Text>
-              <Text style={styles.freezeHint}>
-                {freezeAvailable ? '1 congelamento/sem disponível' : 'Congelamento usado na semana'}
-              </Text>
             </View>
           </View>
         </View>
@@ -354,7 +349,7 @@ export function ProfileScreen({
             </View>
             <View style={styles.navTextWrap}>
               <Text style={styles.navLabel}>Simulador de bebedouro (dev)</Text>
-              <Text style={styles.navHint}>Testar /api/v1/dispensers/fill e SSE</Text>
+              <Text style={styles.navHint}>Apenas debug · simula hardware físico ESP32</Text>
             </View>
             <ChevronRightIcon size={17} color={colors.muted} />
           </PressableScale>

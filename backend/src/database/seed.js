@@ -71,9 +71,11 @@ export async function runSeed(config = loadConfig()) {
     const passwordHash = await bcrypt.hash('beba1234', 10);
     const deviceKeyHash = hashDeviceKey('dev-fountain-secret-b700');
     const todayKey = dateKeyInTimezone(new Date(), 'America/Sao_Paulo');
+    const yesterdayKey = shiftDateKey(todayKey, -1);
 
     const userIds = [];
-    for (const u of DEV_USERS) {
+    for (let idx = 0; idx < DEV_USERS.length; idx += 1) {
+      const u = DEV_USERS[idx];
       await db.query(
         `INSERT INTO users (name, email, password_hash, nfc_tag_uid, friend_code, daily_goal_ml, default_cup_ml, timezone)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'America/Sao_Paulo')
@@ -99,22 +101,37 @@ export async function runSeed(config = loadConfig()) {
          ON DUPLICATE KEY UPDATE total_ml = GREATEST(total_ml, VALUES(total_ml))`,
         [userId, todayKey, u.todayMl]
       );
-    }
 
-    // Seguidores iniciais para o usuário principal (Henrique)
-    const [henriqueId, mariaId, joaoId, camilaId] = userIds;
-    for (const targetId of [mariaId, joaoId, camilaId]) {
+      // Ontem também tem dados para o calendário e média das competições ficarem ricos
+      const yesterdayMl = Math.round(u.goal * (0.7 + idx * 0.1));
       await db.query(
-        'INSERT IGNORE INTO follows (follower_id, following_id) VALUES (?, ?)',
-        [henriqueId, targetId]
+        `INSERT INTO daily_summaries (user_id, consumed_date, total_ml, records_count)
+         VALUES (?, ?, ?, 1)
+         ON DUPLICATE KEY UPDATE total_ml = GREATEST(total_ml, VALUES(total_ml))`,
+        [userId, yesterdayKey, yesterdayMl]
       );
     }
-    await db.query('INSERT IGNORE INTO follows (follower_id, following_id) VALUES (?, ?)', [
-      mariaId,
-      henriqueId,
-    ]);
 
-    // Bebedouro padrão
+    const [henriqueId, mariaId, joaoId, camilaId, rafaelId] = userIds;
+
+    // Amizades aceitas entre Henrique e Maria, João e Camila
+    for (const friendId of [mariaId, joaoId, camilaId]) {
+      await db.query(
+        `INSERT INTO friendships (requester_id, addressee_id, status, responded_at)
+         VALUES (?, ?, 'accepted', NOW(3))
+         ON DUPLICATE KEY UPDATE status = 'accepted'`,
+        [henriqueId, friendId]
+      );
+    }
+
+    // 1 pedido de amizade pendente de Rafael -> Henrique para aparecer no sininho!
+    await db.query(
+      `INSERT IGNORE INTO friendships (requester_id, addressee_id, status)
+       VALUES (?, ?, 'pending')`,
+      [rafaelId, henriqueId]
+    );
+
+    // Bebedouro padrão (sem menções institucionais)
     await db.query(
       `INSERT INTO fountains (code, name, location, api_key_hash, is_active)
        VALUES (?, ?, ?, ?, 1)
@@ -123,23 +140,33 @@ export async function runSeed(config = loadConfig()) {
          location = VALUES(location),
          api_key_hash = VALUES(api_key_hash),
          is_active = 1`,
-      ['BEBA-B700', 'Bebedouro Inteligente Central', 'UNIFACISA - Bloco Principal', deviceKeyHash]
+      ['BEBA-B700', 'Bebedouro Inteligente Central', 'Bloco Principal', deviceKeyHash]
     );
 
-    // 1 Grupo de exemplo: UNIFACISA
+    // Limpa eventuais menções antigas do seed anterior no banco de dev
+    await db.query(
+      `UPDATE \`groups\` SET name = 'Clube da Água', invite_code = 'AGUA-2026'
+       WHERE invite_code = 'UNIFACISA-2026'`
+    );
+    await db.query(
+      `UPDATE competitions SET title = 'Desafio da Semana'
+       WHERE title LIKE '%UNIFACISA%'`
+    );
+
+    // 1 Grupo de exemplo: Clube da Água
     await db.query(
       `INSERT INTO \`groups\` (name, invite_code, owner_id)
        VALUES (?, ?, ?)
        ON DUPLICATE KEY UPDATE name = VALUES(name)`,
-      ['UNIFACISA Hidrata', 'UNIFACISA-2026', henriqueId]
+      ['Clube da Água', 'AGUA-2026', henriqueId]
     );
     const groupRows = await db.query(
       'SELECT id FROM `groups` WHERE invite_code = ? LIMIT 1',
-      ['UNIFACISA-2026']
+      ['AGUA-2026']
     );
     const groupId = Number(groupRows[0].id);
 
-    for (let i = 0; i < userIds.length; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       await db.query(
         `INSERT INTO group_members (group_id, user_id, role)
          VALUES (?, ?, ?)
@@ -148,28 +175,46 @@ export async function runSeed(config = loadConfig()) {
       );
     }
 
-    // 1 Competição de exemplo: Semana da Hidratação UNIFACISA
-    const existingComps = await db.query(
-      'SELECT id FROM competitions WHERE group_id = ? LIMIT 1',
-      [groupId]
-    );
+    // 1 Competição ativa e 1 agendada de exemplo
+    const existingComps = await db.query('SELECT id FROM competitions WHERE group_id = ? LIMIT 1', [
+      groupId,
+    ]);
     if (existingComps.length === 0) {
-      const endDate = shiftDateKey(todayKey, 6);
+      const endDate = shiftDateKey(todayKey, 5);
       const compRes = await db.query(
         `INSERT INTO competitions (title, creator_id, group_id, start_date, end_date, status)
          VALUES (?, ?, ?, ?, ?, 'active')`,
-        ['Semana da Hidratação UNIFACISA', henriqueId, groupId, todayKey, endDate]
+        ['Desafio da Semana', henriqueId, groupId, yesterdayKey, endDate]
       );
-      for (const uid of userIds) {
+      for (const uid of [henriqueId, mariaId, joaoId, camilaId]) {
         await db.query(
-          'INSERT IGNORE INTO competition_participants (competition_id, user_id) VALUES (?, ?)',
+          `INSERT IGNORE INTO competition_participants (competition_id, user_id, invite_status)
+           VALUES (?, ?, 'accepted')`,
           [compRes.insertId, uid]
         );
       }
+
+      const schedStart = shiftDateKey(todayKey, 7);
+      const schedEnd = shiftDateKey(todayKey, 13);
+      const schedRes = await db.query(
+        `INSERT INTO competitions (title, creator_id, group_id, start_date, end_date, status)
+         VALUES (?, ?, ?, ?, ?, 'scheduled')`,
+        ['Copa Hidratação', mariaId, groupId, schedStart, schedEnd]
+      );
+      await db.query(
+        `INSERT IGNORE INTO competition_participants (competition_id, user_id, invite_status)
+         VALUES (?, ?, 'accepted')`,
+        [schedRes.insertId, mariaId]
+      );
+      await db.query(
+        `INSERT IGNORE INTO competition_participants (competition_id, user_id, invite_status)
+         VALUES (?, ?, 'pending')`,
+        [schedRes.insertId, henriqueId]
+      );
     }
 
     console.log(
-      '[db:seed] 5 usuários fake (senha: beba1234), garrafas, follows, grupo UNIFACISA-2026, competição e BEBA-B700 inseridos.'
+      '[db:seed] 5 usuários fake (senha: beba1234), amizades, grupo AGUA-2026, competições e BEBA-B700 inseridos.'
     );
   } finally {
     await db.close();

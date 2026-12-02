@@ -93,6 +93,11 @@ export function DispenserSimulatorModal({ visible, bottles, onClose, onOpenBottl
         />
       ) : (
         <View style={styles.section}>
+          <View style={styles.devBanner}>
+            <Text style={styles.devBannerText}>
+              Modo desenvolvedor: simula o hardware físico do bebedouro (ESP32 + PN532) chamando /api/v1/dispensers/fill. Para registrar manualmente pelo celular no dia a dia, use Perfil → Minhas garrafas → Registrar.
+            </Text>
+          </View>
           <Text style={styles.label}>Garrafa</Text>
           <View style={styles.chips}>
             {bottles.map((bottle) => {
@@ -196,6 +201,18 @@ const styles = StyleSheet.create({
   },
   section: {
     gap: 12,
+  },
+  devBanner: {
+    padding: 11,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(94, 234, 212, 0.25)',
+    backgroundColor: 'rgba(94, 234, 212, 0.08)',
+  },
+  devBannerText: {
+    color: colors.muted,
+    fontSize: 12.5,
+    lineHeight: 17,
   },
   label: {
     color: colors.muted,

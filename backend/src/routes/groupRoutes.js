@@ -13,6 +13,14 @@ const joinGroupSchema = z.object({
   inviteCode: z.string().trim().min(3, 'Informe o código do convite.').max(32),
 });
 
+const inviteUserSchema = z.object({
+  userId: z.number().int().positive(),
+});
+
+const respondSchema = z.object({
+  accept: z.boolean(),
+});
+
 function parseId(raw, label = 'ID') {
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) throw new ValidationError(`${label} inválido.`);
@@ -38,11 +46,23 @@ export function createGroupRoutes(groupService, requireUserAuth) {
     res.status(200).json({ group });
   });
 
+  router.post('/invites/:inviteId/respond', validateBody(respondSchema), async (req, res) => {
+    const inviteId = parseId(req.params.inviteId, 'Convite');
+    const result = await groupService.respondGroupInvite(req.user.id, inviteId, req.body.accept);
+    res.status(200).json(result);
+  });
+
   router.get('/:id', async (req, res) => {
     const groupId = parseId(req.params.id, 'Grupo');
     const period = req.query.period === 'week' ? 'week' : 'day';
     const group = await groupService.getGroupDetail(req.user.id, groupId, period);
     res.status(200).json({ group });
+  });
+
+  router.post('/:id/invite', validateBody(inviteUserSchema), async (req, res) => {
+    const groupId = parseId(req.params.id, 'Grupo');
+    const result = await groupService.inviteUserToGroup(req.user.id, groupId, req.body.userId);
+    res.status(200).json(result);
   });
 
   router.delete('/:id/leave', async (req, res) => {

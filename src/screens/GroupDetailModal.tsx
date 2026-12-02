@@ -4,20 +4,19 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Share, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError, apiRequest } from '../api/client';
-import { CopyIcon, TrophyIcon } from '../components/Icons';
+import { CopyIcon, PlusIcon, TrophyIcon } from '../components/Icons';
 import { ModalSheet } from '../components/ModalSheet';
 import { PressableScale } from '../components/PressableScale';
 import { EmptyState, ErrorRetry, SkeletonList } from '../components/StateViews';
 import { numberFormat } from '../logic';
 import { colors } from '../theme';
 
-export type GroupCompetitionSummary = {
+type GroupCompetition = {
   id: number;
   title: string;
   startDate: string;
   endDate: string;
   status: 'scheduled' | 'active' | 'finished';
-  myPosition: number | null;
 };
 
 type GroupDetail = {
@@ -45,7 +44,22 @@ type GroupDetail = {
     consumedMl: number;
     goalMl: number;
     percentage: number;
+    diffFromLeaderPct: number;
+    diffFromMePct: number;
+    diffFromMeMl: number;
   }>;
+  competitions: GroupCompetition[];
+  pendingInvites: Array<{
+    userId: number;
+    name: string;
+    friendCode: string | null;
+  }>;
+};
+
+type FriendSummary = {
+  id: number;
+  name: string;
+  friendCode: string | null;
 };
 
 type Props = {
@@ -53,7 +67,6 @@ type Props = {
   groupId: number | null;
   token: string | null;
   myUserId: number | null;
-  competitions?: GroupCompetitionSummary[];
   onClose: () => void;
   onChanged: () => void;
   onOpenCompetition?: (compId: number) => void;
@@ -61,12 +74,17 @@ type Props = {
   onToast: (message: string) => void;
 };
 
+function statusLabel(status: GroupCompetition['status']): string {
+  if (status === 'active') return 'Ativa';
+  if (status === 'scheduled') return 'Agendada';
+  return 'Encerrada';
+}
+
 export function GroupDetailModal({
   visible,
   groupId,
   token,
   myUserId,
-  competitions = [],
   onClose,
   onChanged,
   onOpenCompetition,
@@ -77,6 +95,10 @@ export function GroupDetailModal({
   const [detail, setDetail] = useState<GroupDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [inviteMode, setInviteMode] = useState(false);
+  const [friends, setFriends] = useState<FriendSummary[]>([]);
+  const [friendsLoading, setFriendsLoading] = useState(false);
 
   const load = useCallback(async () => {
     if (!token || !groupId) return;
@@ -96,8 +118,42 @@ export function GroupDetailModal({
   }, [token, groupId, period]);
 
   useEffect(() => {
-    if (visible && groupId) load();
+    if (visible && groupId) {
+      setInviteMode(false);
+      load();
+    }
   }, [visible, groupId, load]);
+
+  const openInvitePicker = async () => {
+    if (!token) return;
+    setInviteMode(true);
+    setFriendsLoading(true);
+    try {
+      const res = await apiRequest<{ friends: FriendSummary[] }>('/api/v1/social/friends', {
+        token,
+      });
+      setFriends(res.friends);
+    } catch {
+      onToast('Não foi possível carregar seus amigos.');
+    } finally {
+      setFriendsLoading(false);
+    }
+  };
+
+  const handleInviteFriend = async (friendId: number) => {
+    if (!token || !detail) return;
+    try {
+      await apiRequest(`/api/v1/groups/${detail.id}/invite`, {
+        method: 'POST',
+        token,
+        body: { userId: friendId },
+      });
+      onToast('Convite enviado! O amigo verá no sino de notificações.');
+      await load();
+    } catch (err) {
+      onToast(err instanceof ApiError ? err.message : 'Não foi possível convidar.');
+    }
+  };
 
   const handleCopyCode = async () => {
     if (!detail) return;
@@ -154,24 +210,69 @@ export function GroupDetailModal({
     }
   };
 
+  const memberIds = new Set(detail?.members.map((m) => m.userId) ?? []);
+  const pendingIds = new Set(detail?.pendingInvites.map((p) => p.userId) ?? []);
+  const invitableFriends = friends.filter((f) => !memberIds.has(f.id));
+
   return (
     <ModalSheet visible={visible} onClose={onClose}>
       <View style={styles.head}>
         <Text style={styles.title} numberOfLines={1}>
-          {detail?.name ?? 'Grupo'}
+          {inviteMode ? 'Convidar amigo' : detail?.name ?? 'Grupo'}
         </Text>
-        <PressableScale style={styles.closeBtn} onPress={onClose} activeScale={0.9} overlayRadius={13}>
-          <Text style={styles.closeLabel}>×</Text>
-        </PressableScale>
+        <View style={styles.headRight}>
+          {!inviteMode && detail ? (
+            <PressableScale style={styles.smallBtn} onPress={load} activeScale={0.95}>
+              <Text style={styles.smallBtnText}>Atualizar</Text>
+            </PressableScale>
+          ) : null}
+          <PressableScale style={styles.closeBtn} onPress={onClose} activeScale={0.9} overlayRadius={13}>
+            <Text style={styles.closeLabel}>×</Text>
+          </PressableScale>
+        </View>
       </View>
 
-      {loading && !detail ? (
+      {inviteMode ? (
+        <View style={styles.section}>
+          {friendsLoading ? (
+            <SkeletonList count={2} height={54} />
+          ) : invitableFriends.length === 0 ? (
+            <EmptyState message="Todos os seus amigos já estão no grupo ou você ainda não adicionou amigos." />
+          ) : (
+            <View style={styles.list}>
+              {invitableFriends.map((f) => {
+                const alreadyPending = pendingIds.has(f.id);
+                return (
+                  <View key={f.id} style={styles.memberRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.rankName}>{f.name}</Text>
+                      {f.friendCode ? <Text style={styles.collectiveSub}>#{f.friendCode}</Text> : null}
+                    </View>
+                    <PressableScale
+                      style={[styles.smallBtn, alreadyPending && { opacity: 0.55 }]}
+                      onPress={() => handleInviteFriend(f.id)}
+                      disabled={alreadyPending}
+                      activeScale={0.95}
+                    >
+                      <Text style={styles.smallBtnText}>
+                        {alreadyPending ? 'Convidado' : 'Convidar'}
+                      </Text>
+                    </PressableScale>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+          <PressableScale style={styles.backBtn} onPress={() => setInviteMode(false)} activeScale={0.96}>
+            <Text style={styles.backText}>Voltar ao grupo</Text>
+          </PressableScale>
+        </View>
+      ) : loading && !detail ? (
         <SkeletonList count={3} height={64} />
       ) : error && !detail ? (
         <ErrorRetry message={error} onRetry={load} />
       ) : detail ? (
         <View style={styles.section}>
-          {/* Código de convite */}
           <View style={styles.codeCard}>
             <View style={{ flex: 1 }}>
               <Text style={styles.eyebrow}>CÓDIGO DE CONVITE</Text>
@@ -186,13 +287,18 @@ export function GroupDetailModal({
             </PressableScale>
           </View>
 
-          {detail.isOwner ? (
-            <PressableScale style={styles.linkAction} onPress={handleRegenerateCode} activeScale={0.96}>
-              <Text style={styles.linkActionText}>Gerar novo código de convite</Text>
+          <View style={styles.topLinks}>
+            <PressableScale style={styles.smallBtn} onPress={openInvitePicker} activeScale={0.95}>
+              <PlusIcon size={14} color={colors.blue} />
+              <Text style={styles.smallBtnText}>Convidar amigo</Text>
             </PressableScale>
-          ) : null}
+            {detail.isOwner ? (
+              <PressableScale style={styles.linkAction} onPress={handleRegenerateCode} activeScale={0.96}>
+                <Text style={styles.linkActionText}>Gerar novo código</Text>
+              </PressableScale>
+            ) : null}
+          </View>
 
-          {/* Meta coletiva */}
           <View style={styles.collectiveCard}>
             <View style={styles.collectiveRow}>
               <Text style={styles.eyebrow}>META COLETIVA DE HOJE</Text>
@@ -211,7 +317,6 @@ export function GroupDetailModal({
             </Text>
           </View>
 
-          {/* Seletor Dia | Semana */}
           <View style={styles.tabs}>
             {(['day', 'week'] as const).map((p) => {
               const active = period === p;
@@ -230,7 +335,6 @@ export function GroupDetailModal({
             })}
           </View>
 
-          {/* Ranking */}
           <Text style={styles.sectionHeading}>Ranking</Text>
           {detail.ranking.length === 0 ? (
             <EmptyState message="Nenhum membro visível no ranking." />
@@ -238,9 +342,18 @@ export function GroupDetailModal({
             <View style={styles.list}>
               {detail.ranking.map((entry) => {
                 const isMe = entry.userId === myUserId;
+                const diffLabel = isMe
+                  ? entry.position === 1
+                    ? 'Na liderança'
+                    : `${entry.diffFromLeaderPct}% atrás do 1º`
+                  : entry.diffFromMePct > 0
+                    ? `+${entry.diffFromMePct}% na sua frente`
+                    : entry.diffFromMePct < 0
+                      ? `${Math.abs(entry.diffFromMePct)}% atrás de você`
+                      : 'Empatado com você';
                 return (
                   <View key={entry.userId} style={[styles.rankRow, isMe && styles.rankRowMe]}>
-                    <Text style={styles.rankPos}>#{entry.position}</Text>
+                    <Text style={styles.rankPos}>{entry.position}º</Text>
                     <View style={{ flex: 1, gap: 4 }}>
                       <View style={styles.rankTop}>
                         <Text style={styles.rankName}>
@@ -254,9 +367,13 @@ export function GroupDetailModal({
                           style={[
                             styles.miniFill,
                             { width: `${Math.min(100, entry.percentage)}%` },
+                            isMe && { backgroundColor: colors.aqua },
                           ]}
                         />
                       </View>
+                      <Text style={styles.collectiveSub}>
+                        {numberFormat(entry.consumedMl)} ml · {diffLabel}
+                      </Text>
                     </View>
                   </View>
                 );
@@ -264,9 +381,8 @@ export function GroupDetailModal({
             </View>
           )}
 
-          {/* Competições do grupo */}
           <View style={styles.compHeader}>
-            <Text style={styles.sectionHeading}>Competições</Text>
+            <Text style={styles.sectionHeading}>Competições do grupo</Text>
             {onCreateCompetition ? (
               <PressableScale
                 style={styles.smallBtn}
@@ -280,11 +396,11 @@ export function GroupDetailModal({
               </PressableScale>
             ) : null}
           </View>
-          {competitions.length === 0 ? (
+          {detail.competitions.length === 0 ? (
             <EmptyState message="Nenhuma competição criada neste grupo ainda." />
           ) : (
             <View style={styles.list}>
-              {competitions.map((c) => (
+              {detail.competitions.map((c) => (
                 <PressableScale
                   key={c.id}
                   style={styles.compRow}
@@ -294,20 +410,30 @@ export function GroupDetailModal({
                   }}
                   activeScale={0.98}
                 >
-                  <TrophyIcon size={17} color={colors.blue} />
-                  <View style={{ flex: 1 }}>
+                  <TrophyIcon
+                    size={18}
+                    color={c.status === 'scheduled' ? colors.aqua : colors.blue}
+                  />
+                  <View style={{ flex: 1, gap: 2 }}>
                     <Text style={styles.rankName}>{c.title}</Text>
                     <Text style={styles.collectiveSub}>
-                      {c.startDate} até {c.endDate} · {c.status}
+                      {c.startDate} até {c.endDate}
                     </Text>
                   </View>
-                  {c.myPosition ? <Text style={styles.rankPct}>#{c.myPosition}</Text> : null}
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      c.status === 'scheduled' && styles.statusScheduled,
+                      c.status === 'active' && styles.statusActive,
+                    ]}
+                  >
+                    <Text style={styles.statusBadgeText}>{statusLabel(c.status)}</Text>
+                  </View>
                 </PressableScale>
               ))}
             </View>
           )}
 
-          {/* Membros */}
           <Text style={styles.sectionHeading}>Membros ({detail.members.length})</Text>
           <View style={styles.list}>
             {detail.members.map((m) => (
@@ -331,6 +457,21 @@ export function GroupDetailModal({
             ))}
           </View>
 
+          {detail.pendingInvites.length > 0 ? (
+            <>
+              <Text style={styles.sectionHeading}>
+                Convites pendentes ({detail.pendingInvites.length})
+              </Text>
+              <View style={styles.list}>
+                {detail.pendingInvites.map((p) => (
+                  <View key={p.userId} style={styles.memberRow}>
+                    <Text style={styles.collectiveSub}>{p.name} · aguardando aceitar</Text>
+                  </View>
+                ))}
+              </View>
+            </>
+          ) : null}
+
           <PressableScale style={styles.leaveBtn} onPress={handleLeave} activeScale={0.97}>
             <Text style={styles.leaveText}>Sair do grupo</Text>
           </PressableScale>
@@ -347,6 +488,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
     marginBottom: 14,
+  },
+  headRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   title: {
     color: colors.text,
@@ -394,6 +540,11 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     marginTop: 2,
   },
+  topLinks: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
   smallBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -411,7 +562,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   linkAction: {
-    alignSelf: 'flex-start',
+    paddingVertical: 6,
   },
   linkActionText: {
     color: colors.blue,
@@ -502,8 +653,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   rankRowMe: {
-    borderColor: 'rgba(114, 208, 250, 0.45)',
-    backgroundColor: 'rgba(114, 208, 250, 0.08)',
+    borderColor: 'rgba(94, 234, 212, 0.45)',
+    backgroundColor: 'rgba(94, 234, 212, 0.08)',
   },
   rankPos: {
     color: colors.blue,
@@ -546,6 +697,23 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
     backgroundColor: colors.surface,
   },
+  statusBadge: {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    backgroundColor: colors.surface2,
+  },
+  statusScheduled: {
+    backgroundColor: 'rgba(94, 234, 212, 0.14)',
+  },
+  statusActive: {
+    backgroundColor: 'rgba(114, 208, 250, 0.16)',
+  },
+  statusBadgeText: {
+    color: colors.text,
+    fontSize: 11,
+    fontWeight: '700',
+  },
   memberRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -580,6 +748,16 @@ const styles = StyleSheet.create({
   leaveText: {
     color: '#fca5a5',
     fontSize: 14.5,
+    fontWeight: '700',
+  },
+  backBtn: {
+    minHeight: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backText: {
+    color: colors.muted,
+    fontSize: 14,
     fontWeight: '700',
   },
 });

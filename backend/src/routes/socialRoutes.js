@@ -1,5 +1,8 @@
 import { Router } from 'express';
+import { z } from 'zod';
 
+import { validateBody } from '../middlewares/validate.js';
+import { isValidDateKey } from '../utils/dates.js';
 import { ValidationError } from '../utils/errors.js';
 
 function parsePositiveId(raw, label = 'ID') {
@@ -9,6 +12,10 @@ function parsePositiveId(raw, label = 'ID') {
   }
   return num;
 }
+
+const respondSchema = z.object({
+  accept: z.boolean(),
+});
 
 export function createSocialRoutes(socialService, requireUserAuth) {
   const router = Router();
@@ -26,25 +33,34 @@ export function createSocialRoutes(socialService, requireUserAuth) {
     res.status(200).json({ profile });
   });
 
-  router.get('/followers', async (req, res) => {
-    const followers = await socialService.listFollowers(req.user.id);
-    res.status(200).json({ followers });
+  router.get('/friends', async (req, res) => {
+    const friends = await socialService.listFriends(req.user.id);
+    res.status(200).json({ friends });
   });
 
-  router.get('/following', async (req, res) => {
-    const following = await socialService.listFollowing(req.user.id);
-    res.status(200).json({ following });
-  });
-
-  router.post('/follow/:userId', async (req, res) => {
+  router.post('/friends/request/:userId', async (req, res) => {
     const targetId = parsePositiveId(req.params.userId, 'Usuário');
-    const result = await socialService.followUser(req.user.id, targetId);
+    const result = await socialService.sendFriendRequest(req.user.id, targetId);
     res.status(200).json(result);
   });
 
-  router.delete('/follow/:userId', async (req, res) => {
+  router.post(
+    '/friends/requests/:userId/respond',
+    validateBody(respondSchema),
+    async (req, res) => {
+      const requesterId = parsePositiveId(req.params.userId, 'Usuário');
+      const result = await socialService.respondFriendRequest(
+        req.user.id,
+        requesterId,
+        req.body.accept
+      );
+      res.status(200).json(result);
+    }
+  );
+
+  router.delete('/friends/:userId', async (req, res) => {
     const targetId = parsePositiveId(req.params.userId, 'Usuário');
-    const result = await socialService.unfollowUser(req.user.id, targetId);
+    const result = await socialService.removeFriend(req.user.id, targetId);
     res.status(200).json(result);
   });
 
@@ -59,27 +75,18 @@ export function createSocialRoutes(socialService, requireUserAuth) {
     res.status(200).json(data);
   });
 
+  router.get('/calendar-day', async (req, res) => {
+    const date = String(req.query.date ?? '').trim();
+    if (!isValidDateKey(date)) {
+      throw new ValidationError('Parâmetro date inválido (use YYYY-MM-DD).');
+    }
+    const data = await socialService.getFriendsConsumptionForDate(req.user.id, date);
+    res.status(200).json(data);
+  });
+
   router.get('/home-highlight', async (req, res) => {
     const highlight = await socialService.getHomeHighlight(req.user.id);
     res.status(200).json({ highlight });
-  });
-
-  router.post('/tap/:userId', async (req, res) => {
-    const targetId = parsePositiveId(req.params.userId, 'Usuário');
-    const result = await socialService.sendTap(req.user.id, targetId);
-    res.status(200).json(result);
-  });
-
-  router.post('/tap-mute/:userId', async (req, res) => {
-    const targetId = parsePositiveId(req.params.userId, 'Usuário');
-    const result = await socialService.muteTaps(req.user.id, targetId);
-    res.status(200).json(result);
-  });
-
-  router.delete('/tap-mute/:userId', async (req, res) => {
-    const targetId = parsePositiveId(req.params.userId, 'Usuário');
-    const result = await socialService.unmuteTaps(req.user.id, targetId);
-    res.status(200).json(result);
   });
 
   router.get('/achievements', async (req, res) => {

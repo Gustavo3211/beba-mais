@@ -503,8 +503,7 @@ export function RemindersScreen({
           <View style={styles.card}>
             {(
               [
-                { key: 'tap', label: 'Tapinhas 💧', hint: 'Quando alguém mandar um tapinha' },
-                { key: 'groupInvite', label: 'Grupos e convites', hint: 'Entrada e convites em grupos' },
+                { key: 'groupInvite', label: 'Convites e amizades', hint: 'Pedidos de amizade, grupos e convites' },
                 { key: 'competition', label: 'Competições', hint: 'Início e encerramento de desafios' },
                 { key: 'weeklySummary', label: 'Resumo semanal', hint: '1 resumo por semana aos domingos' },
               ] as const

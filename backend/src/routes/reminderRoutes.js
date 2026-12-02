@@ -32,10 +32,10 @@ const reminderConfigSchema = z.object({
   }),
   custom: z.array(customRuleSchema).max(30),
   socialPush: z.object({
-    tap: z.boolean(),
     groupInvite: z.boolean(),
     competition: z.boolean(),
     weeklySummary: z.boolean(),
+    tap: z.boolean().optional(),
   }),
   updatedAt: z.string().datetime({ offset: true }),
 });

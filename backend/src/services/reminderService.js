@@ -1,5 +1,4 @@
 export const DEFAULT_SOCIAL_PUSH = {
-  tap: false,
   groupInvite: true,
   competition: false,
   weeklySummary: false,

@@ -34,6 +34,7 @@ export type SocialHighlight = {
 type Props = {
   state: AppState;
   socialHighlight?: SocialHighlight | null;
+  hasBottles?: boolean;
   onAdd: (amount: number) => void;
   onUndo: () => void;
   onEditRecord?: (id: string, amountMl: number) => void;
@@ -41,6 +42,7 @@ type Props = {
   onOpenSettings: () => void;
   onOpenSocial?: () => void;
   onOpenReminders?: () => void;
+  onOpenBottleTap?: () => void;
 };
 
 const QUICK_ADDS = [
@@ -52,6 +54,7 @@ const QUICK_ADDS = [
 export function HomeScreen({
   state,
   socialHighlight = null,
+  hasBottles = false,
   onAdd,
   onUndo,
   onEditRecord,
@@ -59,6 +62,7 @@ export function HomeScreen({
   onOpenSettings,
   onOpenSocial,
   onOpenReminders,
+  onOpenBottleTap,
 }: Props) {
   const today = todayKey();
   const total = dayTotal(state.records, today);
@@ -306,9 +310,24 @@ export function HomeScreen({
         )}
       </View>
 
-      {onOpenReminders ? (
+      {onOpenBottleTap ? (
         <PressableScale
           style={styles.remindersShortcut}
+          onPress={onOpenBottleTap}
+          activeScale={0.98}
+          overlayRadius={15}
+        >
+          <BottleIcon size={18} color={colors.blue} />
+          <Text style={[styles.remindersShortcutText, { color: colors.text }]}>
+            {hasBottles ? 'Registrar água pela garrafa (NFC)' : 'Cadastrar garrafa com tag NFC'}
+          </Text>
+          <ChevronRightIcon size={16} color={colors.muted} />
+        </PressableScale>
+      ) : null}
+
+      {onOpenReminders ? (
+        <PressableScale
+          style={[styles.remindersShortcut, { marginTop: onOpenBottleTap ? 8 : 18 }]}
           onPress={onOpenReminders}
           activeScale={0.98}
           overlayRadius={15}
