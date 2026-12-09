@@ -45,15 +45,6 @@ export type BlockedUser = {
   blockedAt: string | null;
 };
 
-export type Bottle = {
-  id: number;
-  tagUid: string;
-  name: string;
-  capacityMl: number;
-  active: boolean;
-  createdAt: string;
-};
-
 export type AuthMode = 'loading' | 'prompt' | 'guest' | 'authenticated';
 
 export type OfflineQueueItem =

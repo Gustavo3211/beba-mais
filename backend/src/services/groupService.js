@@ -11,7 +11,14 @@ function normalizeInviteCode(raw) {
   return raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
 }
 
-export function createGroupService(db, pushService = null, inboxService = null) {
+export function createGroupService(db, pushService = null, inboxService = null, streamManager = null) {
+  function emitSocialUpdated(userId, reason) {
+    if (userId === null || userId === undefined) return;
+    streamManager?.emitToUser(userId, 'social.updated', {
+      reason,
+      timestamp: new Date().toISOString(),
+    });
+  }
   async function generateUniqueInviteCode(prefix = 'BEBA') {
     for (let i = 0; i < 12; i += 1) {
       const code = `${prefix}-${generateFriendCode(4)}`;
@@ -110,6 +117,7 @@ export function createGroupService(db, pushService = null, inboxService = null) 
         name: m.name,
         friendCode: m.friend_code ?? null,
         role: m.role,
+        online: (streamManager?.clientCount(m.id) ?? 0) > 0,
       })),
       ranking,
       collective: {
@@ -266,6 +274,7 @@ export function createGroupService(db, pushService = null, inboxService = null) 
         data: { groupId: Number(groupId) },
       });
     }
+    emitSocialUpdated(targetUserId, 'group_invite');
 
     return { invited: true, groupId: Number(groupId), userId: Number(targetUserId) };
   }
@@ -298,6 +307,7 @@ export function createGroupService(db, pushService = null, inboxService = null) 
       }
     });
 
+    emitSocialUpdated(invite.inviter_id, 'group_invite_responded');
     return {
       accepted: Boolean(accept),
       groupId: Number(invite.group_id),
@@ -384,6 +394,9 @@ export function createGroupService(db, pushService = null, inboxService = null) 
       }
     });
 
+    if (Number(group.owner_id) !== Number(userId)) {
+      emitSocialUpdated(group.owner_id, 'group_member_left');
+    }
     return { left: true, groupId: Number(groupId) };
   }
 
@@ -402,6 +415,7 @@ export function createGroupService(db, pushService = null, inboxService = null) 
     if (res.affectedRows === 0) {
       throw new NotFoundError('Membro não encontrado neste grupo.');
     }
+    emitSocialUpdated(targetUserId, 'group_member_removed');
     return { removed: true, userId: Number(targetUserId) };
   }
 

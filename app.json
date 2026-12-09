@@ -13,10 +13,7 @@
     },
     "android": {
       "package": "com.bebaplus.app",
-      "edgeToEdgeEnabled": true,
-      "permissions": [
-        "android.permission.NFC"
-      ]
+      "edgeToEdgeEnabled": true
     },
     "plugins": [
       [

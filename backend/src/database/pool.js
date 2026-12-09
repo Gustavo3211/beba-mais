@@ -18,6 +18,10 @@ export function createDatabasePool(dbConfig) {
     queueLimit: 0,
     enableKeepAlive: true,
     keepAliveInitialDelay: 10_000,
+    // Dev em rede local/loopback: sem isto, o primeiro login apos subir o MySQL
+    // falha ("needs the server's RSA public key") porque o cache de
+    // caching_sha2_password do servidor nasce vazio a cada restart.
+    allowPublicKeyRetrieval: true,
     timezone: 'Z',
     decimalNumbers: true,
   });

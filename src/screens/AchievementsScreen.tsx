@@ -5,6 +5,7 @@ import { apiRequest } from '../api/client';
 import { CheckIcon, TrophyIcon } from '../components/Icons';
 import { ModalSheet } from '../components/ModalSheet';
 import { PressableScale } from '../components/PressableScale';
+import { RefreshButton } from '../components/RefreshButton';
 import { EmptyState, ErrorRetry, SkeletonList } from '../components/StateViews';
 import { colors } from '../theme';
 
@@ -35,7 +36,8 @@ export function AchievementsScreen({ visible, token, onClose }: Props) {
       const res = await apiRequest<{ achievements: Achievement[] }>('/api/v1/social/achievements', {
         token,
       });
-      setItems(res.achievements);
+      // Garrafas saíram dos requisitos: esconde as conquistas delas (backend intacto).
+      setItems(res.achievements.filter((a) => a.key !== 'first_bottle' && a.key !== 'bottles_10'));
     } catch {
       setError('Não foi possível carregar suas conquistas.');
     } finally {
@@ -51,9 +53,12 @@ export function AchievementsScreen({ visible, token, onClose }: Props) {
     <ModalSheet visible={visible} onClose={onClose}>
       <View style={styles.head}>
         <Text style={styles.title}>Conquistas</Text>
-        <PressableScale style={styles.closeBtn} onPress={onClose} activeScale={0.9} overlayRadius={13}>
-          <Text style={styles.closeLabel}>×</Text>
-        </PressableScale>
+        <View style={styles.headActions}>
+          <RefreshButton onPress={load} refreshing={loading} label="Atualizar conquistas" />
+          <PressableScale style={styles.closeBtn} onPress={onClose} activeScale={0.9} overlayRadius={13}>
+            <Text style={styles.closeLabel}>×</Text>
+          </PressableScale>
+        </View>
       </View>
 
       {loading ? (
@@ -109,6 +114,11 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 21,
     fontWeight: '800',
+  },
+  headActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   closeBtn: {
     width: 44,

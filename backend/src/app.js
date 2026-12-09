@@ -82,10 +82,10 @@ export function createApp({ db, config, streamManager = createStreamManager() })
   const bottleService = createBottleService(db);
   const reminderService = createReminderService(db);
   const pushService = createPushService(db);
-  const inboxService = createInboxService(db);
-  const socialService = createSocialService(db, pushService, inboxService);
-  const groupService = createGroupService(db, pushService, inboxService);
-  const competitionService = createCompetitionService(db, pushService, inboxService);
+  const inboxService = createInboxService(db, streamManager);
+  const socialService = createSocialService(db, pushService, inboxService, streamManager);
+  const groupService = createGroupService(db, pushService, inboxService, streamManager);
+  const competitionService = createCompetitionService(db, pushService, inboxService, streamManager);
   const waterService = createWaterService(db, streamManager);
   const deviceService = createDeviceService(db);
 

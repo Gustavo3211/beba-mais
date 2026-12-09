@@ -9,7 +9,6 @@ import { captureRef } from 'react-native-view-shot';
 import { ApiError } from '../api/client';
 import {
   BellIcon,
-  BottleIcon,
   ChevronRightIcon,
   CopyIcon,
   LockIcon,
@@ -34,7 +33,6 @@ import { AppState, UserProfile } from '../types';
 type Props = {
   state: AppState;
   user: UserProfile | null;
-  bottleCount?: number;
   onToast: (message: string) => void;
   onOpenAuth: () => void;
   onLogout: (goToOffline?: boolean) => Promise<void>;
@@ -42,10 +40,8 @@ type Props = {
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   onDeleteAccount: (password: string) => Promise<void>;
   onOpenPrivacy: () => void;
-  onOpenBottles: () => void;
   onOpenReminders: () => void;
   onOpenAchievements: () => void;
-  onOpenSimulator?: () => void;
 };
 
 function initialsFromName(name: string): string {
@@ -58,7 +54,6 @@ function initialsFromName(name: string): string {
 export function ProfileScreen({
   state,
   user,
-  bottleCount = 0,
   onToast,
   onOpenAuth,
   onLogout,
@@ -66,10 +61,8 @@ export function ProfileScreen({
   onChangePassword,
   onDeleteAccount,
   onOpenPrivacy,
-  onOpenBottles,
   onOpenReminders,
   onOpenAchievements,
-  onOpenSimulator,
 }: Props) {
   const stats = yearStats(state.records, state.settings.goal);
   const streak = bestYearStreak(state.records, state.settings.goal);
@@ -206,13 +199,6 @@ export function ProfileScreen({
 
   const navRows = [
     {
-      label: 'Minhas garrafas',
-      hint: bottleCount > 0 ? `${bottleCount} cadastrada(s) · toque para registrar ou editar` : 'Cadastrar tags NFC e registrar por garrafa',
-      Icon: BottleIcon,
-      onPress: onOpenBottles,
-      requiresAuth: false,
-    },
-    {
       label: 'Lembretes',
       hint: 'Automáticos, personalizados e silêncio',
       Icon: BellIcon,
@@ -337,23 +323,6 @@ export function ProfileScreen({
           </PressableScale>
         ))}
 
-        {onOpenSimulator ? (
-          <PressableScale
-            style={styles.navRow}
-            onPress={onOpenSimulator}
-            activeScale={0.98}
-            overlayRadius={15}
-          >
-            <View style={[styles.navIconWrap, { backgroundColor: 'rgba(94, 234, 212, 0.12)' }]}>
-              <BottleIcon size={20} color={colors.aqua} />
-            </View>
-            <View style={styles.navTextWrap}>
-              <Text style={styles.navLabel}>Simulador de bebedouro (dev)</Text>
-              <Text style={styles.navHint}>Apenas debug · simula hardware físico ESP32</Text>
-            </View>
-            <ChevronRightIcon size={17} color={colors.muted} />
-          </PressableScale>
-        ) : null}
       </View>
 
       <View ref={cardRef} collapsable={false} style={styles.shareCardWrap}>

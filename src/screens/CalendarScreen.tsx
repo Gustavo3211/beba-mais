@@ -4,6 +4,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '../api/client';
 import { ChevronLeftIcon, ChevronRightIcon, TrophyIcon } from '../components/Icons';
 import { PressableScale } from '../components/PressableScale';
+import { RefreshButton } from '../components/RefreshButton';
 import {
   compactVolume,
   dateFromKey,
@@ -49,6 +50,8 @@ type Props = {
   competitions?: CompetitionListItem[];
   onOpenCompetition?: (competitionId: number) => void;
   refreshNonce?: number;
+  onRefresh?: () => void;
+  refreshing?: boolean;
 };
 
 const WEEKDAYS = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
@@ -78,6 +81,8 @@ export function CalendarScreen({
   competitions = [],
   onOpenCompetition,
   refreshNonce = 0,
+  onRefresh,
+  refreshing = false,
 }: Props) {
   const [viewedMonth, setViewedMonth] = useState(monthStart);
   const [selectedKey, setSelectedKey] = useState(() => todayKey());
@@ -211,6 +216,9 @@ export function CalendarScreen({
       <View style={styles.monthSwitch}>
         <Text style={styles.monthTitle}>{monthTitle(viewedMonth)}</Text>
         <View style={styles.monthArrows}>
+          {onRefresh ? (
+            <RefreshButton onPress={onRefresh} refreshing={refreshing || friendsLoading} />
+          ) : null}
           <PressableScale
             style={styles.arrowButton}
             onPress={() => changeMonth(-1)}

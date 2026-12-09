@@ -18,6 +18,7 @@ import {
 import { ModalSheet } from '../components/ModalSheet';
 import { PressableScale } from '../components/PressableScale';
 import { ProgressRing } from '../components/ProgressRing';
+import { RefreshButton } from '../components/RefreshButton';
 import { StreakWeek } from '../components/StreakWeek';
 import { useAnimatedNumber } from '../hooks/useAnimatedNumber';
 import { playGoalComplete } from '../sound';
@@ -34,15 +35,15 @@ export type SocialHighlight = {
 type Props = {
   state: AppState;
   socialHighlight?: SocialHighlight | null;
-  hasBottles?: boolean;
   onAdd: (amount: number) => void;
+  onRefresh?: () => void;
+  refreshing?: boolean;
   onUndo: () => void;
   onEditRecord?: (id: string, amountMl: number) => void;
   onDeleteRecord?: (id: string) => void;
   onOpenSettings: () => void;
   onOpenSocial?: () => void;
   onOpenReminders?: () => void;
-  onOpenBottleTap?: () => void;
 };
 
 const QUICK_ADDS = [
@@ -54,15 +55,15 @@ const QUICK_ADDS = [
 export function HomeScreen({
   state,
   socialHighlight = null,
-  hasBottles = false,
   onAdd,
+  onRefresh,
+  refreshing = false,
   onUndo,
   onEditRecord,
   onDeleteRecord,
   onOpenSettings,
   onOpenSocial,
   onOpenReminders,
-  onOpenBottleTap,
 }: Props) {
   const today = todayKey();
   const total = dayTotal(state.records, today);
@@ -142,21 +143,24 @@ export function HomeScreen({
           <Text style={styles.date}>{longDate(new Date())}</Text>
           <Text style={styles.title}>Seu consumo</Text>
         </View>
-        <PressableScale
-          style={styles.goalChip}
-          onPress={onOpenSettings}
-          activeScale={0.95}
-          overlayRadius={14}
-          accessibilityRole="button"
-          accessibilityLabel="Editar meta diária"
-          accessibilityHint="Abre o ajuste da meta e do tamanho do copo"
-        >
-          <View style={styles.goalChipTextWrap}>
-            <Text style={styles.goalChipLabel}>META DIÁRIA</Text>
-            <Text style={styles.goalChipValue}>{numberFormat(displayGoal)} ml</Text>
-          </View>
-          <PencilIcon size={15} />
-        </PressableScale>
+        <View style={styles.headActions}>
+          {onRefresh ? <RefreshButton onPress={onRefresh} refreshing={refreshing} /> : null}
+          <PressableScale
+            style={styles.goalChip}
+            onPress={onOpenSettings}
+            activeScale={0.95}
+            overlayRadius={14}
+            accessibilityRole="button"
+            accessibilityLabel="Editar meta diária"
+            accessibilityHint="Abre o ajuste da meta e do tamanho do copo"
+          >
+            <View style={styles.goalChipTextWrap}>
+              <Text style={styles.goalChipLabel}>META DIÁRIA</Text>
+              <Text style={styles.goalChipValue}>{numberFormat(displayGoal)} ml</Text>
+            </View>
+            <PencilIcon size={15} />
+          </PressableScale>
+        </View>
       </View>
 
       <LinearGradient
@@ -240,10 +244,23 @@ export function HomeScreen({
           <View style={styles.socialAvatar}>
             <UsersIcon size={17} color={colors.aqua} />
           </View>
-          <Text style={styles.socialText} numberOfLines={1}>
+          <Text style={styles.socialText} numberOfLines={2}>
             {socialHighlight.text}
           </Text>
           <ChevronRightIcon size={17} color={colors.muted} />
+        </PressableScale>
+      ) : null}
+
+      {onOpenReminders ? (
+        <PressableScale
+          style={styles.remindersShortcut}
+          onPress={onOpenReminders}
+          activeScale={0.98}
+          overlayRadius={15}
+        >
+          <BellIcon size={17} color={colors.muted} />
+          <Text style={styles.remindersShortcutText}>Lembretes e horário de silêncio</Text>
+          <ChevronRightIcon size={16} color={colors.muted} />
         </PressableScale>
       ) : null}
 
@@ -310,34 +327,6 @@ export function HomeScreen({
         )}
       </View>
 
-      {onOpenBottleTap ? (
-        <PressableScale
-          style={styles.remindersShortcut}
-          onPress={onOpenBottleTap}
-          activeScale={0.98}
-          overlayRadius={15}
-        >
-          <BottleIcon size={18} color={colors.blue} />
-          <Text style={[styles.remindersShortcutText, { color: colors.text }]}>
-            {hasBottles ? 'Registrar água pela garrafa (NFC)' : 'Cadastrar garrafa com tag NFC'}
-          </Text>
-          <ChevronRightIcon size={16} color={colors.muted} />
-        </PressableScale>
-      ) : null}
-
-      {onOpenReminders ? (
-        <PressableScale
-          style={[styles.remindersShortcut, { marginTop: onOpenBottleTap ? 8 : 18 }]}
-          onPress={onOpenReminders}
-          activeScale={0.98}
-          overlayRadius={15}
-        >
-          <BellIcon size={17} color={colors.muted} />
-          <Text style={styles.remindersShortcutText}>Lembretes e horário de silêncio</Text>
-          <ChevronRightIcon size={16} color={colors.muted} />
-        </PressableScale>
-      ) : null}
-
       <ModalSheet visible={editingRecord !== null} onClose={() => setEditingRecord(null)}>
         <Text style={styles.modalTitle}>Editar registro</Text>
         <TextInput
@@ -402,6 +391,11 @@ const styles = StyleSheet.create({
   },
   headText: {
     flexShrink: 1,
+  },
+  headActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   date: {
     color: colors.muted,

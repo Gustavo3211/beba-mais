@@ -6,6 +6,7 @@ import { Share, StyleSheet, Text, View } from 'react-native';
 import { ApiError, apiRequest } from '../api/client';
 import { CopyIcon, PlusIcon, TrophyIcon } from '../components/Icons';
 import { ModalSheet } from '../components/ModalSheet';
+import { PresenceDot } from '../components/PresenceDot';
 import { PressableScale } from '../components/PressableScale';
 import { EmptyState, ErrorRetry, SkeletonList } from '../components/StateViews';
 import { numberFormat } from '../logic';
@@ -36,6 +37,7 @@ type GroupDetail = {
     name: string;
     friendCode: string | null;
     role: 'owner' | 'member';
+    online?: boolean;
   }>;
   ranking: Array<{
     position: number;
@@ -438,6 +440,7 @@ export function GroupDetailModal({
           <View style={styles.list}>
             {detail.members.map((m) => (
               <View key={m.userId} style={styles.memberRow}>
+                <PresenceDot online={m.online} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.rankName}>
                     {m.name} {m.role === 'owner' ? '· Dono' : ''}

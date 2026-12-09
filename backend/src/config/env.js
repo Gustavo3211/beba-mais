@@ -43,8 +43,11 @@ export function loadConfig(overrides = {}) {
     },
     rateLimit: {
       windowMs: parseNumber(env.RATE_LIMIT_WINDOW_MS, 60_000),
-      maxRequests: parseNumber(env.RATE_LIMIT_MAX_REQUESTS, 120),
-      authMaxRequests: parseNumber(env.AUTH_RATE_LIMIT_MAX_REQUESTS, 30),
+      // O limite é por IP: vários apps na mesma Wi-Fi (demo) somam no mesmo
+      // balde, e o polling em tempo real consome ~20 req/min por aparelho.
+      // 600/min/IP dá folga pra isso sem perder a proteção anti-abuso.
+      maxRequests: parseNumber(env.RATE_LIMIT_MAX_REQUESTS, 600),
+      authMaxRequests: parseNumber(env.AUTH_RATE_LIMIT_MAX_REQUESTS, 120),
       iotMaxRequests: parseNumber(env.IOT_RATE_LIMIT_MAX_REQUESTS, 600),
     },
     smtpHost: env.SMTP_HOST?.trim() || '',

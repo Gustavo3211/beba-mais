@@ -12,7 +12,14 @@ function diffDays(startKey, endKey) {
   return Math.max(0, Math.round((b - a) / 86400000));
 }
 
-export function createCompetitionService(db, pushService = null, inboxService = null) {
+export function createCompetitionService(db, pushService = null, inboxService = null, streamManager = null) {
+  function emitSocialUpdated(userId, reason) {
+    if (userId === null || userId === undefined) return;
+    streamManager?.emitToUser(userId, 'social.updated', {
+      reason,
+      timestamp: new Date().toISOString(),
+    });
+  }
   async function syncAndReadCompetition(compRow, todayKey, meId = null) {
     const startDate = normalizeSqlDate(compRow.start_date);
     const endDate = normalizeSqlDate(compRow.end_date);
@@ -54,6 +61,7 @@ export function createCompetitionService(db, pushService = null, inboxService = 
           position: Number(p.final_rank ?? idx + 1),
           userId: Number(p.user_id),
           name: p.name,
+          online: (streamManager?.clientCount(p.user_id) ?? 0) > 0,
           avgPercentage: Number(p.final_avg_pct ?? 0),
           goalDays: Number(p.final_goal_days ?? 0),
           totalMl: 0,
@@ -130,6 +138,7 @@ export function createCompetitionService(db, pushService = null, inboxService = 
       participants: participantsData,
     }).map((entry) => ({
       ...entry,
+      online: (streamManager?.clientCount(entry.userId) ?? 0) > 0,
       ...(extraStats.get(entry.userId) ?? { totalMl: 0, avgMlPerDay: 0, todayMl: 0, todayPct: 0 }),
     }));
 
@@ -339,13 +348,16 @@ export function createCompetitionService(db, pushService = null, inboxService = 
         });
       }
     }
+    for (const pid of invitees) {
+      emitSocialUpdated(pid, 'competition_invite');
+    }
 
     return getCompetitionDetail(userId, compId);
   }
 
   async function respondCompetitionInvite(userId, competitionId, accept) {
     const rows = await db.query(
-      `SELECT cp.id, c.title
+      `SELECT cp.id, c.title, c.creator_id
        FROM competition_participants cp
        INNER JOIN competitions c ON c.id = cp.competition_id
        WHERE cp.competition_id = ? AND cp.user_id = ? AND cp.invite_status = 'pending'
@@ -361,10 +373,12 @@ export function createCompetitionService(db, pushService = null, inboxService = 
         `UPDATE competition_participants SET invite_status = 'accepted' WHERE id = ?`,
         [rows[0].id]
       );
+      emitSocialUpdated(rows[0].creator_id, 'competition_invite_responded');
       return { accepted: true, competitionId: Number(competitionId), title: rows[0].title };
     }
 
     await db.query('DELETE FROM competition_participants WHERE id = ?', [rows[0].id]);
+    emitSocialUpdated(rows[0].creator_id, 'competition_invite_responded');
     return { accepted: false, competitionId: Number(competitionId), title: rows[0].title };
   }
 
@@ -387,7 +401,10 @@ export function createCompetitionService(db, pushService = null, inboxService = 
          VALUES (?, ?, 'pending')`,
         [competitionId, pid]
       );
-      if (res.affectedRows > 0) invitedCount += 1;
+      if (res.affectedRows > 0) {
+        invitedCount += 1;
+        emitSocialUpdated(pid, 'competition_invite');
+      }
     }
     return { invitedCount };
   }
@@ -481,7 +498,16 @@ export function createCompetitionService(db, pushService = null, inboxService = 
     if (Number(rows[0].creator_id) !== Number(userId)) {
       throw new ForbiddenError('Apenas o criador pode excluir esta competição.');
     }
+    const participantRows = await db.query(
+      'SELECT user_id FROM competition_participants WHERE competition_id = ?',
+      [competitionId]
+    );
     await db.query('DELETE FROM competitions WHERE id = ?', [competitionId]);
+    for (const p of participantRows) {
+      if (Number(p.user_id) !== Number(userId)) {
+        emitSocialUpdated(p.user_id, 'competition_deleted');
+      }
+    }
     return { deleted: true, id: Number(competitionId) };
   }
 

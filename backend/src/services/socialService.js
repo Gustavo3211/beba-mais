@@ -18,7 +18,18 @@ export const ACHIEVEMENTS_CATALOG = [
   { key: 'first_group', title: 'Em equipe', hint: 'Entre ou crie um grupo com amigos.' },
 ];
 
-export function createSocialService(db, pushService = null, inboxService = null) {
+export function createSocialService(db, pushService = null, inboxService = null, streamManager = null) {
+  function emitSocialUpdated(userId, reason) {
+    streamManager?.emitToUser(userId, 'social.updated', {
+      reason,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  // Online = está com o app aberto e conectado no canal SSE agora.
+  function isOnline(userId) {
+    return (streamManager?.clientCount(userId) ?? 0) > 0;
+  }
   async function getBlockRelation(userA, userB) {
     const rows = await db.query(
       `SELECT blocker_id, blocked_id
@@ -140,6 +151,8 @@ export function createSocialService(db, pushService = null, inboxService = null)
             refId: Number(meId),
           });
         }
+        emitSocialUpdated(targetId, 'friend_accepted');
+        emitSocialUpdated(meId, 'friend_accepted');
         return { status: 'friends', userId: Number(targetId) };
       }
       return { status: 'pending_sent', userId: Number(targetId) };
@@ -158,6 +171,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
         data: { userId: Number(meId) },
       });
     }
+    emitSocialUpdated(targetId, 'friend_request');
 
     return { status: 'pending_sent', userId: Number(targetId) };
   }
@@ -188,10 +202,13 @@ export function createSocialService(db, pushService = null, inboxService = null)
           refId: Number(meId),
         });
       }
+      emitSocialUpdated(requesterId, 'friend_accepted');
+      emitSocialUpdated(meId, 'friend_accepted');
       return { status: 'friends', userId: Number(requesterId) };
     }
 
     await db.query('DELETE FROM friendships WHERE id = ?', [rows[0].id]);
+    emitSocialUpdated(requesterId, 'friend_declined');
     return { status: 'declined', userId: Number(requesterId) };
   }
 
@@ -202,6 +219,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
           OR (requester_id = ? AND addressee_id = ?)`,
       [meId, targetId, targetId, meId]
     );
+    emitSocialUpdated(targetId, 'friend_removed');
     return { removed: true, userId: Number(targetId) };
   }
 
@@ -211,6 +229,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
       id: Number(r.id),
       name: r.name,
       friendCode: r.friend_code ?? null,
+      online: isOnline(r.id),
     }));
   }
 
@@ -239,6 +258,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
         [meId, targetId]
       );
     });
+    emitSocialUpdated(targetId, 'user_blocked');
     return { blocked: true, userId: Number(targetId) };
   }
 
@@ -264,6 +284,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
         friendCode: target.friend_code ?? null,
         friendshipStatus,
         privateProfile: true,
+        online: isOnline(target.id),
         today: null,
       };
     }
@@ -282,6 +303,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
       friendCode: target.friend_code ?? null,
       friendshipStatus,
       privateProfile: false,
+      online: isOnline(target.id),
       today: {
         consumedMl,
         goalMl,
@@ -324,6 +346,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
         goalMl,
         percentage: computeUncappedPercentage(consumedMl, goalMl),
         isMe: Number(u.id) === Number(meId),
+        online: isOnline(u.id),
       });
     }
 
@@ -442,7 +465,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
       return {
         kind: 'ahead',
         name: target.firstName,
-        text: `Você bebeu ${diff} ml a mais que ${target.firstName} hoje`,
+        text: `${diff.toLocaleString('pt-BR')} ml a mais que ${target.firstName}`,
       };
     }
 
@@ -453,7 +476,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
       return {
         kind: 'chase',
         name: target.firstName,
-        text: `Faltam ${diff} ml para passar ${target.firstName}`,
+        text: `Faltam ${diff.toLocaleString('pt-BR')} ml para ${target.firstName}`,
       };
     }
 
@@ -497,7 +520,7 @@ export function createSocialService(db, pushService = null, inboxService = null)
           return {
             kind: 'group',
             name: group.name,
-            text: `Você está em ${mine.position}º lugar no ${group.name}`,
+            text: `${mine.position}º lugar no ${group.name}`,
           };
         }
       }

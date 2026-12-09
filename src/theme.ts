@@ -17,6 +17,7 @@ export const colors = {
   average: '#b5d9e9',
   navInactive: '#8298a7',
   aqua: '#5eead4',
+  online: '#3ddc84',
   aquaSoft: '#9df3e8',
   aquaDark: '#062e2a',
   aquaCapsule: 'rgba(94, 234, 212, 0.12)',

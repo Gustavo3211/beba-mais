@@ -5,6 +5,7 @@ import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-nati
 import { ApiError, apiRequest } from '../api/client';
 import { CheckIcon, PencilIcon, TrashIcon, TrophyIcon } from '../components/Icons';
 import { ModalSheet } from '../components/ModalSheet';
+import { PresenceDot } from '../components/PresenceDot';
 import { PressableScale } from '../components/PressableScale';
 import { EmptyState, ErrorRetry, SkeletonList } from '../components/StateViews';
 import { dateKey, litresFormat, numberFormat, shiftDate } from '../logic';
@@ -14,6 +15,7 @@ type ScoreEntry = {
   position: number;
   userId: number;
   name: string;
+  online?: boolean;
   avgPercentage: number;
   goalDays: number;
   totalMl: number;
@@ -334,6 +336,7 @@ export function CompetitionModal({
                       </View>
                       <View style={{ flex: 1, gap: 4 }}>
                         <View style={styles.scoreTop}>
+                          <PresenceDot online={entry.online} />
                           <Text style={styles.scoreName}>
                             {entry.name}
                             {isMe ? ' (você)' : ''}

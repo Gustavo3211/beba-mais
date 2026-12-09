@@ -1,6 +1,6 @@
 import { normalizeSqlDate, toIsoTimestamp } from '../utils/dates.js';
 
-export function createInboxService(db) {
+export function createInboxService(db, streamManager = null) {
   async function addAlert(userId, { kind, title, body, refType = null, refId = null }) {
     try {
       await db.query(
@@ -8,6 +8,11 @@ export function createInboxService(db) {
          VALUES (?, ?, ?, ?, ?, ?)`,
         [userId, kind, title, body, refType, refId]
       );
+      // Avisa o app aberto na hora (sem precisar fechar/abrir).
+      streamManager?.emitToUser(userId, 'social.updated', {
+        reason: kind,
+        timestamp: new Date().toISOString(),
+      });
     } catch {
       // Não interrompe fluxo principal se falhar gravação de aviso
     }

@@ -30,6 +30,8 @@ export async function runMigrations(config = loadConfig()) {
     port: config.db.port,
     user: config.db.user,
     password: config.db.password,
+    // Mesmo motivo do pool: primeiro login apos restart do MySQL (cache vazio).
+    allowPublicKeyRetrieval: true,
     multipleStatements: true,
   });
 

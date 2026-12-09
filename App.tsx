@@ -18,7 +18,7 @@ import { PressableScale } from './src/components/PressableScale';
 import { SettingsModal } from './src/components/SettingsModal';
 import { OfflineBanner } from './src/components/StateViews';
 import { Toast, ToastState } from './src/components/Toast';
-import { useBottles } from './src/hooks/useBottles';
+import { useAppActive } from './src/hooks/useAppActive';
 import { useCompetitions } from './src/hooks/useCompetitions';
 import { useInbox } from './src/hooks/useInbox';
 import { useReminders } from './src/hooks/useReminders';
@@ -31,20 +31,17 @@ import {
 } from './src/notifications';
 import { AchievementsScreen } from './src/screens/AchievementsScreen';
 import { AuthScreen } from './src/screens/AuthScreen';
-import { BottlesModal } from './src/screens/BottlesModal';
 import { CalendarScreen } from './src/screens/CalendarScreen';
 import { CompetitionModal } from './src/screens/CompetitionModal';
-import { DispenserSimulatorModal } from './src/screens/DispenserSimulatorModal';
 import { HomeScreen, SocialHighlight } from './src/screens/HomeScreen';
 import { NotificationsInboxModal } from './src/screens/NotificationsInboxModal';
-import { PhoneTapModal } from './src/screens/PhoneTapModal';
 import { PrivacyScreen } from './src/screens/PrivacyScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { RemindersScreen } from './src/screens/RemindersScreen';
 import { SocialScreen } from './src/screens/SocialScreen';
 import { useWaterStore } from './src/store';
 import { colors } from './src/theme';
-import { Bottle, Settings, WaterRecord } from './src/types';
+import { Settings, WaterRecord } from './src/types';
 
 export default function App() {
   return (
@@ -59,14 +56,9 @@ function AppShell() {
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [tapModalOpen, setTapModalOpen] = useState(false);
-  const [tapInitialBottle, setTapInitialBottle] = useState<Bottle | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [pullRefreshing, setPullRefreshing] = useState(false);
   const [calendarRefreshNonce, setCalendarRefreshNonce] = useState(0);
-  const [bottlesOpen, setBottlesOpen] = useState(false);
-  const [pendingTagForBottle, setPendingTagForBottle] = useState<string | null>(null);
-  const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
@@ -78,6 +70,10 @@ function AppShell() {
   const [toast, setToast] = useState<ToastState>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const socialRefreshRef = useRef<(() => Promise<void> | void) | null>(null);
+  // Preenchido após os hooks de inbox/competições (o store roda antes deles).
+  const socialUpdatedRef = useRef<(() => void) | null>(null);
+  const socialUpdatedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleSocialUpdated = useCallback(() => socialUpdatedRef.current?.(), []);
   const slideX = useRef(new Animated.Value(0)).current;
   const fade = useRef(new Animated.Value(1)).current;
 
@@ -116,17 +112,10 @@ function AppShell() {
     resetPassword,
     deleteAccount,
     refreshFromServer,
-  } = useWaterStore({ onExternalWaterRecorded: handleExternalRecorded });
-
-  const {
-    bottles,
-    loading: bottlesLoading,
-    error: bottlesError,
-    refresh: refreshBottles,
-    createBottle,
-    updateBottle,
-    deleteBottle,
-  } = useBottles(token);
+  } = useWaterStore({
+    onExternalWaterRecorded: handleExternalRecorded,
+    onSocialUpdated: handleSocialUpdated,
+  });
 
   const {
     reminders,
@@ -163,12 +152,57 @@ function AppShell() {
     }
   }, [token]);
 
+  const isAppActive = useAppActive();
+
+  // Evento SSE social (pedido/aceite de amizade, convites, avisos e
+  // "amigo bebeu agua" de outro aparelho): refaz as buscas na hora,
+  // sem precisar sair da pagina ou fechar e abrir o app.
+  socialUpdatedRef.current = () => {
+    // Debounce: rajada de eventos (vários amigos bebendo/dispenser) vira um
+    // único refresh ~0,8s depois, em vez de N cascatas de requisições.
+    if (socialUpdatedTimerRef.current) clearTimeout(socialUpdatedTimerRef.current);
+    socialUpdatedTimerRef.current = setTimeout(() => {
+      void refreshInbox({ silent: true });
+      void refreshCompetitions({ silent: true });
+      void refreshHomeHighlight();
+      void socialRefreshRef.current?.();
+      setCalendarRefreshNonce((n) => n + 1);
+    }, 800);
+  };
+
+  // Ao voltar para primeiro plano, o SSE pode ter caído; busca tudo de novo.
+  const wasActiveRef = useRef(isAppActive);
+  useEffect(() => {
+    const becameActive = isAppActive && !wasActiveRef.current;
+    wasActiveRef.current = isAppActive;
+    if (!becameActive || !token) return;
+    void refreshInbox({ silent: true });
+    void refreshCompetitions({ silent: true });
+    void refreshHomeHighlight();
+    void refreshFromServer();
+    void socialRefreshRef.current?.();
+    setCalendarRefreshNonce((n) => n + 1);
+  }, [
+    isAppActive,
+    token,
+    refreshInbox,
+    refreshCompetitions,
+    refreshHomeHighlight,
+    refreshFromServer,
+  ]);
+
+  // Destaque social da Home: SSE avisa na hora; este polling é só a rede de segurança.
+  useEffect(() => {
+    if (!token || !isAppActive) return;
+    const timer = setInterval(() => void refreshHomeHighlight(), 30_000);
+    return () => clearInterval(timer);
+  }, [token, isAppActive, refreshHomeHighlight]);
+
   const handlePullRefresh = useCallback(async () => {
     setPullRefreshing(true);
     try {
       await Promise.allSettled([
         refreshFromServer(),
-        refreshBottles(),
         refreshCompetitions(),
         refreshInbox(),
         refreshHomeHighlight(),
@@ -180,14 +214,10 @@ function AppShell() {
     }
   }, [
     refreshFromServer,
-    refreshBottles,
     refreshCompetitions,
     refreshInbox,
     refreshHomeHighlight,
   ]);
-
-  const simulatorEnabled =
-    __DEV__ || process.env.EXPO_PUBLIC_ENABLE_SIMULATOR === 'true';
 
   const configured = useRef(false);
   useEffect(() => {
@@ -238,6 +268,10 @@ function AppShell() {
       slideX.setValue(direction * 34);
       fade.setValue(0.35);
       setTab(next);
+      if (next === 'social') {
+        void refreshInbox({ silent: true });
+        void refreshCompetitions({ silent: true });
+      }
       scrollRef.current?.scrollTo({ y: 0, animated: false });
       Animated.parallel([
         Animated.timing(slideX, {
@@ -254,7 +288,7 @@ function AppShell() {
         }),
       ]).start();
     },
-    [tab, slideX, fade]
+    [tab, slideX, fade, refreshInbox, refreshCompetitions]
   );
 
   if (!state || authMode === 'loading') {
@@ -288,15 +322,6 @@ function AppShell() {
     resetIgnoredStreak().catch(() => {});
     addWater(amount);
     showToast(`+${numberFormat(amount)} ml`);
-  };
-
-  const handlePhoneTapLog = (amountMl: number, bottle: Bottle) => {
-    resetIgnoredStreak().catch(() => {});
-    addWater(amountMl, {
-      source: 'phone_tap',
-      bottleId: bottle.id,
-      bottleName: bottle.name,
-    });
   };
 
   const handleSaveSettings = (next: Settings) => {
@@ -349,7 +374,7 @@ function AppShell() {
         <ScrollView
           ref={scrollRef}
           style={styles.scroll}
-          contentContainerStyle={{ paddingBottom: 96 + insets.bottom }}
+          contentContainerStyle={{ flexGrow: 1, paddingBottom: 96 + insets.bottom }}
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
@@ -366,23 +391,15 @@ function AppShell() {
               <HomeScreen
                 state={state}
                 socialHighlight={token ? socialHighlight : null}
-                hasBottles={bottles.length > 0}
                 onAdd={handleAdd}
+                onRefresh={handlePullRefresh}
+                refreshing={pullRefreshing}
                 onUndo={undoLast}
                 onEditRecord={editWater}
                 onDeleteRecord={deleteWater}
                 onOpenSettings={() => setSettingsOpen(true)}
                 onOpenSocial={() => changeTab('social')}
                 onOpenReminders={() => setRemindersOpen(true)}
-                onOpenBottleTap={() => {
-                  setTapInitialBottle(null);
-                  if (bottles.length > 0) {
-                    setTapModalOpen(true);
-                  } else {
-                    setPendingTagForBottle(null);
-                    setBottlesOpen(true);
-                  }
-                }}
               />
             ) : null}
             {tab === 'calendar' ? (
@@ -391,6 +408,8 @@ function AppShell() {
                 token={token}
                 competitions={competitions}
                 refreshNonce={calendarRefreshNonce}
+                onRefresh={handlePullRefresh}
+                refreshing={pullRefreshing}
                 onOpenCompetition={(id) => {
                   setCompId(id);
                   setCompCreateMode(false);
@@ -418,6 +437,9 @@ function AppShell() {
                   setCompModalOpen(true);
                 }}
                 onRefreshSocialRef={socialRefreshRef}
+                onRefreshCompetitions={() => {
+                  void refreshCompetitions({ silent: true });
+                }}
                 onChangedInbox={refreshInbox}
                 onToast={showToast}
               />
@@ -426,7 +448,6 @@ function AppShell() {
               <ProfileScreen
                 state={state}
                 user={user}
-                bottleCount={bottles.length}
                 onToast={showToast}
                 onOpenAuth={openAuth}
                 onLogout={logout}
@@ -434,13 +455,8 @@ function AppShell() {
                 onChangePassword={changePassword}
                 onDeleteAccount={deleteAccount}
                 onOpenPrivacy={() => setPrivacyOpen(true)}
-                onOpenBottles={() => {
-                  setPendingTagForBottle(null);
-                  setBottlesOpen(true);
-                }}
                 onOpenReminders={() => setRemindersOpen(true)}
                 onOpenAchievements={() => setAchievementsOpen(true)}
-                onOpenSimulator={simulatorEnabled ? () => setSimulatorOpen(true) : undefined}
               />
             ) : null}
           </Animated.View>
@@ -455,53 +471,6 @@ function AppShell() {
         onClose={() => setSettingsOpen(false)}
         onSave={handleSaveSettings}
       />
-      <PhoneTapModal
-        visible={tapModalOpen}
-        bottles={bottles}
-        initialBottle={tapInitialBottle}
-        onClose={() => {
-          setTapModalOpen(false);
-          setTapInitialBottle(null);
-        }}
-        onLogTap={handlePhoneTapLog}
-        onRegisterTag={(uid) => {
-          setPendingTagForBottle(uid ?? null);
-          setBottlesOpen(true);
-        }}
-        onToast={showToast}
-      />
-      <BottlesModal
-        visible={bottlesOpen}
-        initialTagUid={pendingTagForBottle}
-        bottles={bottles}
-        loading={bottlesLoading}
-        error={bottlesError}
-        onRefresh={refreshBottles}
-        onCreate={createBottle}
-        onUpdate={updateBottle}
-        onDelete={deleteBottle}
-        onQuickTapBottle={(bottle) => {
-          setBottlesOpen(false);
-          setTapInitialBottle(bottle);
-          setTapModalOpen(true);
-        }}
-        onClose={() => {
-          setBottlesOpen(false);
-          setPendingTagForBottle(null);
-        }}
-        onToast={showToast}
-      />
-      {simulatorEnabled ? (
-        <DispenserSimulatorModal
-          visible={simulatorOpen}
-          bottles={bottles}
-          onClose={() => setSimulatorOpen(false)}
-          onOpenBottles={() => {
-            setPendingTagForBottle(null);
-            setBottlesOpen(true);
-          }}
-        />
-      ) : null}
       <PrivacyScreen
         visible={privacyOpen}
         token={token}

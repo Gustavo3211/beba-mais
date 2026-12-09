@@ -1,17 +1,26 @@
 # BEBA+ 💧
 
-App de hidratação com sincronização em tempo real, garrafas com tag NFC, lembretes personalizáveis e recursos sociais (amigos, grupos e competições).
+App de hidratação com sincronização em tempo real, lembretes personalizáveis e recursos sociais (amigos, grupos e competições).
 
 ## Funcionalidades
 
-- **Registrar água** — copos rápidos, toque no celular pela garrafa (NFC) e edição/exclusão no histórico
+- **Registrar água** — copos rápidos e edição/exclusão no histórico
 - **Meta diária & Calendário** — progresso em tempo real, histórico mensal em calendário com consumo dos amigos no dia selecionado e competições do período
 - **Conta opcional e Sync Offline-First** — funciona sem login no aparelho (`AsyncStorage`); ao criar/entrar na conta (JWT no `expo-secure-store`), envia registros locais uma única vez com idempotência e mantém fila offline + SSE + *pull-to-refresh*
-- **Garrafas NFC (Mock / Real)** — cadastro múltiplo de garrafas, botão rápido de registro por garrafa (`Cheia`, `1/2`, `1/4` ou livre) e **Simulador de bebedouro** exclusivo para modo dev (`__DEV__`)
 - **Central de Notificações & Social** — sino no topo com pedidos de amizade (com aceite/recusa), convites para grupos e competições, código de amigo único, bloqueios, grupos com meta coletiva, conquistas e competições com placar detalhado e congelado ao encerrar
 - **Lembretes inteligentes** — regras automáticas editáveis, lembretes personalizados, horário de silêncio (`22:00–07:00`), teto diário (`6/dia`), backoff após `3` avisos ignorados, ações rápidas (`+250 ml` / `+500 ml`) e push remoto via Expo
 
 ## Rodando em modo Mock (desenvolvimento)
+
+> **Começo rápido (PC de qualquer pessoa):** pré-requisitos Node.js 20+ e Docker **ou** Podman
+> (ou um MySQL local na porta 3306). Depois é só rodar `./start-beba-mais.sh` (Linux/macOS)
+> ou `start-beba-mais.bat` (Windows): o script sobe o MySQL, aplica migrations/seed,
+> inicia o backend e abre o Expo. Sem subir o MySQL o backend responde
+> `ECONNREFUSED 127.0.0.1:3306` em todas as rotas.
+>
+> Para testar o app no celular físico, PC e celular precisam estar na mesma rede Wi-Fi;
+> se o Expo não detectar o IP da máquina automaticamente, defina
+> `EXPO_PUBLIC_API_URL=http://<IP-DO-PC>:3333`.
 
 ### 1. Subir o banco MySQL e o backend
 
@@ -27,16 +36,14 @@ npm run dev
 
 API disponível em `http://localhost:3333`.
 
-### 2. Rodar o app Expo (NFC em modo `mock`)
+### 2. Rodar o app Expo
 
 ```bash
 npm install
-EXPO_PUBLIC_NFC_MODE=mock npm start
+npm start
 ```
 
-- Por padrão `EXPO_PUBLIC_NFC_MODE=mock` já está ativo (compatível com **Expo Go** e **Web**).
 - Para forçar a URL da API em dispositivo físico, defina `EXPO_PUBLIC_API_URL=http://<IP-DA-MAQUINA>:3333`.
-- Para abrir o simulador de bebedouro em builds não-dev, defina `EXPO_PUBLIC_ENABLE_SIMULATOR=true`.
 
 ### 3. Simular abastecimento de bebedouro via CLI
 

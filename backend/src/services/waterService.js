@@ -27,6 +27,42 @@ function mapWaterRecord(row) {
 }
 
 export function createWaterService(db, streamManager) {
+  /**
+   * Avisa amigos e colegas de grupo que alguém bebeu água, para o ranking
+   * deles atualizar na hora via SSE (sem polling pesado). Custo: 1 query
+   * indexada por registro; falha aqui nunca quebra o registro em si.
+   */
+  function emitSocialUpdatedToPeers(userId) {
+    if (!streamManager || userId === null || userId === undefined) return;
+    void (async () => {
+      try {
+        const rows = await db.query(
+          `SELECT DISTINCT peer_id AS user_id FROM (
+             SELECT CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END AS peer_id
+             FROM friendships f
+             WHERE (f.requester_id = ? OR f.addressee_id = ?) AND f.status = 'accepted'
+             UNION
+             SELECT gm2.user_id AS peer_id
+             FROM group_members gm1
+             INNER JOIN group_members gm2 ON gm2.group_id = gm1.group_id
+             WHERE gm1.user_id = ?
+           ) peers
+           WHERE peer_id <> ?`,
+          [userId, userId, userId, userId, userId]
+        );
+        for (const row of rows) {
+          streamManager.emitToUser(row.user_id, 'social.updated', {
+            reason: 'friend_water_recorded',
+            userId: Number(userId),
+            timestamp: new Date().toISOString(),
+          });
+        }
+      } catch {
+        // silêncio: ranking se atualiza no polling de fallback do app
+      }
+    })();
+  }
+
   async function getUserOrThrow(queryable, userId) {
     const rows = await queryable.query(
       'SELECT id, name, daily_goal_ml, default_cup_ml, timezone, last_seen_at FROM users WHERE id = ? LIMIT 1',
@@ -204,6 +240,7 @@ export function createWaterService(db, streamManager) {
         record: result.record,
         progress: summary,
       });
+      emitSocialUpdatedToPeers(result.user.id);
     }
 
     return {
@@ -279,6 +316,7 @@ export function createWaterService(db, streamManager) {
           today: dashboard.today,
           streak: dashboard.streak,
         });
+        emitSocialUpdatedToPeers(userId);
       }
     }
 
@@ -450,6 +488,7 @@ export function createWaterService(db, streamManager) {
         today: dashboard.today,
         streak: dashboard.streak,
       });
+      emitSocialUpdatedToPeers(userId);
     }
 
     return {
@@ -496,6 +535,7 @@ export function createWaterService(db, streamManager) {
     const progress = await getProgressSnapshot(userId, updated.date);
     if (streamManager) {
       streamManager.emitToUser(userId, 'water.updated', { record: updated, progress });
+      emitSocialUpdatedToPeers(userId);
     }
     return { record: updated, progress };
   }
@@ -532,6 +572,7 @@ export function createWaterService(db, streamManager) {
     const progress = await getProgressSnapshot(userId, deleted.date);
     if (streamManager) {
       streamManager.emitToUser(userId, 'water.deleted', { deleted, progress });
+      emitSocialUpdatedToPeers(userId);
     }
     return { deleted, progress };
   }

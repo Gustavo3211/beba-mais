@@ -181,6 +181,8 @@ export function subscribeSse(token: string, { onEvent, onError }: SseHandlers): 
       'water.deleted',
       'water.batch_recorded',
       'settings.updated',
+      'social.updated',
+      'inbox.updated',
     ];
     for (const evt of events) {
       source.addEventListener(evt, (event) => {

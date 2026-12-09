@@ -61,8 +61,10 @@ export type AddWaterOptions = {
 
 export function useWaterStore({
   onExternalWaterRecorded,
+  onSocialUpdated,
 }: {
   onExternalWaterRecorded?: (record: WaterRecord) => void;
+  onSocialUpdated?: () => void;
 } = {}) {
   const [state, setState] = useState<AppState | null>(null);
   const [authMode, setAuthMode] = useState<AuthMode>('loading');
@@ -77,6 +79,8 @@ export function useWaterStore({
   const queueRef = useRef<OfflineQueueItem[]>([]);
   const externalCallbackRef = useRef(onExternalWaterRecorded);
   externalCallbackRef.current = onExternalWaterRecorded;
+  const socialCallbackRef = useRef(onSocialUpdated);
+  socialCallbackRef.current = onSocialUpdated;
 
   const commit = useCallback((next: AppState) => {
     stateRef.current = next;
@@ -256,6 +260,10 @@ export function useWaterStore({
           if (data?.settings) {
             commit({ ...current, settings: data.settings });
           }
+        } else if (eventName === 'social.updated' || eventName === 'inbox.updated') {
+          // Pedido/aceite de amizade, convites de grupo/competição, avisos:
+          // quem recebe só precisa refazer as buscas (App escuta este callback).
+          socialCallbackRef.current?.();
         }
       },
     });
